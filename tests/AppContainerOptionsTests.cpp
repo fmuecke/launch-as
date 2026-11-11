@@ -103,5 +103,63 @@ int wmain()
     {
         return 1;
     }
-    return 0;
+    if (!Expect(!invocation.allowContainerCreation,
+            L"Container creation was enabled without its host argument."))
+    {
+        return 1;
+    }
+
+    std::array containerArguments {
+        L"host.exe",
+        L"--internal-pseudoconsole-host",
+        L"--allow-container-creation",
+        L"--pipe-in",
+        L"in",
+        L"--pipe-out",
+        L"out",
+        L"--pipe-resize",
+        L"resize",
+        L"--",
+        L"C:\\agent.exe",
+        L"--allow-container-creation"
+    };
+    std::array<wchar_t*, containerArguments.size()> mutableContainerArguments {};
+    for (std::size_t index = 0; index < containerArguments.size(); ++index)
+    {
+        mutableContainerArguments[index] = const_cast<wchar_t*>(containerArguments[index]);
+    }
+    PseudoConsoleHostInvocation containerInvocation;
+    if (!Expect(ParsePseudoConsoleHostInvocation(mutableContainerArguments, containerInvocation) &&
+                    containerInvocation.allowContainerCreation &&
+                    !containerInvocation.appContainer.enabled &&
+                    containerInvocation.processArguments ==
+                        std::vector<std::wstring> {L"--allow-container-creation"},
+            L"Host container creation or the child argument boundary was lost."))
+    {
+        return 1;
+    }
+    std::array repeatedArguments {
+        L"host.exe",
+        L"--internal-pseudoconsole-host",
+        L"--allow-container-creation",
+        L"--allow-container-creation",
+        L"--pipe-in",
+        L"in",
+        L"--pipe-out",
+        L"out",
+        L"--pipe-resize",
+        L"resize",
+        L"--",
+        L"C:\\agent.exe"
+    };
+    std::array<wchar_t*, repeatedArguments.size()> mutableRepeatedArguments {};
+    for (std::size_t index = 0; index < repeatedArguments.size(); ++index)
+    {
+        mutableRepeatedArguments[index] = const_cast<wchar_t*>(repeatedArguments[index]);
+    }
+    PseudoConsoleHostInvocation repeatedInvocation;
+    return Expect(!ParsePseudoConsoleHostInvocation(mutableRepeatedArguments, repeatedInvocation),
+               L"Repeated host container creation was accepted.")
+               ? 0
+               : 1;
 }

@@ -18,6 +18,7 @@ namespace launch_as
 struct PseudoConsoleHostInvocation
 {
     bool inheritCursor = false;
+    bool allowContainerCreation = false;
     AppContainerOptions appContainer;
     std::filesystem::path executable;
     std::vector<std::wstring> processArguments;

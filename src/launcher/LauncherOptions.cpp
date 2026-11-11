@@ -23,20 +23,30 @@ void PrintUsage()
                       [--mode console|interactive]
                       [--working-directory <directory>]
                       [--restrict-access] [--low-integrity] [--log]
+                      [--allow-container-creation]
                       [--appcontainer-experimental [--appcontainer-capability <name-or-SID>]...]
                       -- <absolute-executable> [arguments...]
 
   Starts a console session by default, or a GUI process on the caller's shared desktop in
   interactive mode, through launch-as-broker. Create or take over the account first with the
   elevated launch-as-admin command. The client never accepts or stores passwords.
+
   --restrict-access uses a write-restricted token and temporarily denies other local folders.
   Read access remains available to Windows, Program Files, the profile, and working directory.
   Account ACLs are checked on each launch and restored when its last session closes.
   Individual file DACLs stay unchanged; file-ID opens and loose ancestor files are unrestricted.
+
   --low-integrity lowers token integrity and persistently labels the target user's profile
   and working directory Low, where account permissions allow.
+
   --log appends launch steps and folder deny/exclusion decisions to
   %LOCALAPPDATA%\launch-as\launch-as.log for the caller.
+
+  --allow-container-creation lets the child start AppContainer-based sandboxes (for example
+  wxc-exec process containers). Console mode grants containers access to the session's hidden
+  console window station. Interactive mode also leases the caller session's
+  AppContainerNamedObjects directory, so the child can create objects there.
+
   --appcontainer-experimental confines the console command and descendants, with zero capabilities by default.
   Repeat --appcontainer-capability to grant Windows capability names or S-1-15-3-... SIDs.
   Grants propagate through the profile and workspace using the managed account's metadata rights.
@@ -109,6 +119,15 @@ std::optional<Options> ParseOptions(std::span<wchar_t*> arguments)
                 return std::nullopt;
             }
             options.lowIntegrity = true;
+            continue;
+        }
+        if (name == L"--allow-container-creation")
+        {
+            if (options.allowContainerCreation)
+            {
+                return std::nullopt;
+            }
+            options.allowContainerCreation = true;
             continue;
         }
         if (index + 1 >= arguments.size())

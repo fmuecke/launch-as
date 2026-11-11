@@ -62,6 +62,23 @@ DWORD GrantWindowObject(HANDLE object, PSID sid, DWORD mask)
 }
 } // namespace
 
+DWORD GrantContainerWindowAccess(PSID sid, std::wstring& failureContext)
+{
+    failureContext = L"grant container window-station access";
+    const DWORD error = GrantWindowObject(GetProcessWindowStation(),
+        sid,
+        WINSTA_ACCESSGLOBALATOMS | WINSTA_READATTRIBUTES | WINSTA_ENUMDESKTOPS | READ_CONTROL);
+    if (error != ERROR_SUCCESS)
+    {
+        return error;
+    }
+    failureContext = L"grant container desktop access";
+    // Measured minimum: user32 initialization in a container fails without DESKTOP_WRITEOBJECTS.
+    return GrantWindowObject(GetThreadDesktop(GetCurrentThreadId()),
+        sid,
+        DESKTOP_READOBJECTS | DESKTOP_WRITEOBJECTS | READ_CONTROL);
+}
+
 DWORD AppContainer::Initialize(const AppContainerOptions& options)
 {
     failureContext_ = L"query managed account and working directory";
@@ -87,18 +104,7 @@ DWORD AppContainer::Initialize(const AppContainerOptions& options)
         failureContext_ = identity_.failureContext();
         return error;
     }
-    failureContext_ = L"grant AppContainer window-station access";
-    error = GrantWindowObject(GetProcessWindowStation(),
-        identity_.security()->AppContainerSid,
-        WINSTA_ACCESSGLOBALATOMS | WINSTA_READATTRIBUTES | WINSTA_ENUMDESKTOPS | READ_CONTROL);
-    if (error != ERROR_SUCCESS)
-    {
-        return error;
-    }
-    failureContext_ = L"grant AppContainer desktop access";
-    return GrantWindowObject(GetThreadDesktop(GetCurrentThreadId()),
-        identity_.security()->AppContainerSid,
-        DESKTOP_READOBJECTS | READ_CONTROL);
+    return GrantContainerWindowAccess(identity_.security()->AppContainerSid, failureContext_);
 }
 
 } // namespace launch_as

@@ -142,6 +142,25 @@ unacceptable. Removing the lease does not revoke handles already opened or delet
 alive by other processes.
 Abrupt launcher termination can leave lease grants behind.
 
+AppContainer-based sandboxes started by the child, such as wxc-exec process containers, need
+`--allow-container-creation`:
+
+- **Interactive mode:** creating the container token fails with `ERROR_ACCESS_DENIED`, because it
+  needs session directory rights the default lease does not grant. The switch leases them too:
+  `READ_CONTROL` on `BaseNamedObjects`, and query, traverse, create object and create subdirectory
+  on `\Sessions\<caller-session>\AppContainerNamedObjects`.
+- **Console mode:** the container starts, but a target that loads `user32`, such as PowerShell,
+  exits with `STATUS_DLL_INIT_FAILED`. The launch's hidden session-0 window station grants only the
+  managed account. With the switch, the console host grants all restricted application packages
+  (`S-1-15-2-2`) access to that window station and its desktop.
+
+**Security limitation:** in interactive mode the child can create objects in the caller session's
+AppContainer namespace, including pre-creating the namespace of an AppContainer app that has not
+started yet; this can affect the caller's packaged apps. In console mode, any AppContainer process
+can use the launch's hidden desktop. Only pass the switch when the child needs to start
+containers. wxc-exec cannot create its container at Low integrity, so don't combine the switch
+with `--low-integrity` for wxc-exec.
+
 Console and interactive launches support these controls:
 
 - `--restrict-access` adds a `WRITE_RESTRICTED` token with the target user, its independent

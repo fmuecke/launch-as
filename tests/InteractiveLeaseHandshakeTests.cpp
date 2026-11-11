@@ -30,7 +30,7 @@ int wmain()
         return 1;
     }
     const DWORD cancelledError = launch_as::CoordinateInteractiveDesktopLease(
-        cancelledPipe, L"6f9619ff-8b86-d011-b42d-00c04fc964ff", launchCompleted);
+        cancelledPipe, L"6f9619ff-8b86-d011-b42d-00c04fc964ff", launchCompleted, false);
     CloseHandle(launchCompleted);
     CloseHandle(cancelledPipe);
     if (!Expect(cancelledError == ERROR_CANCELLED,
@@ -75,7 +75,7 @@ int wmain()
             const DWORD connectError = connected ? ERROR_SUCCESS : GetLastError();
             if (connected || connectError == ERROR_PIPE_CONNECTED)
             {
-                coordinatorError = launch_as::ServeInteractiveDesktopLease(server, nonce);
+                coordinatorError = launch_as::ServeInteractiveDesktopLease(server, nonce, false);
             }
             else
             {

@@ -124,7 +124,7 @@ DWORD LaunchBrokerInteractive(std::wstring_view profileId, std::span<const std::
 DWORD LaunchBrokerConsole(std::wstring_view profileId, std::span<const std::wstring> arguments,
     std::wstring_view workingDirectory, const TerminalPipeNames& pipes, bool inheritCursor,
     BrokerControlConnection& connection, DWORD& processId, bool restrictAccess, bool lowIntegrity,
-    bool log, const AppContainerOptions& appContainer)
+    bool log, const AppContainerOptions& appContainer, bool allowContainerCreation)
 {
     connection.Reset();
     processId = 0;
@@ -146,7 +146,8 @@ DWORD LaunchBrokerConsole(std::wstring_view profileId, std::span<const std::wstr
             restrictAccess,
             lowIntegrity,
             log,
-            appContainer))
+            appContainer,
+            allowContainerCreation))
     {
         return ERROR_INVALID_PARAMETER;
     }

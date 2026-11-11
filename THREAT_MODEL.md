@@ -276,6 +276,59 @@ The temporary, non-inheriting logon-SID ACEs grant this tested compatibility set
 | `Default` desktop | `0x000200CF` | `READ_CONTROL`, `DESKTOP_CREATEMENU`, `DESKTOP_CREATEWINDOW`, `DESKTOP_ENUMERATE`, `DESKTOP_HOOKCONTROL`, `DESKTOP_READOBJECTS`, `DESKTOP_WRITEOBJECTS` |
 | `\Sessions\<caller-session>\BaseNamedObjects` | `0x0000000F` | `DIRECTORY_QUERY`, `DIRECTORY_TRAVERSE`, `DIRECTORY_CREATE_OBJECT`, `DIRECTORY_CREATE_SUBDIRECTORY` |
 
+`--allow-container-creation` changes the interactive lease:
+
+| Object | Mask | Granted rights |
+| --- | --- | --- |
+| `\Sessions\<caller-session>\BaseNamedObjects` | `0x0002000F` | The default rights plus `READ_CONTROL` |
+| `\Sessions\<caller-session>\AppContainerNamedObjects` | `0x0000000F` | `DIRECTORY_QUERY`, `DIRECTORY_TRAVERSE`, `DIRECTORY_CREATE_OBJECT`, `DIRECTORY_CREATE_SUBDIRECTORY` |
+
+Without both grants, a child that creates an AppContainer (lowbox) token fails `CreateProcess`
+with `ERROR_ACCESS_DENIED`; wxc-exec process containers are one example. On 2026-11-11 a fresh
+Sandbox measured this minimum by varying each grant in an interactive session.
+`READ_CONTROL` on `BaseNamedObjects` alone failed, the `AppContainerNamedObjects` grant alone
+failed, and `WRITE_DAC`, `WRITE_OWNER` or `DELETE` could not replace `READ_CONTROL`. The
+window-station and desktop masks needed no change. The installed broker then ran wxc-exec through
+`launch-as --mode interactive`: it failed without the switch and succeeded with it.
+
+In console mode the child stays in session 0 on a hidden per-logon window station
+(`Service-0x0-<logon>$`) whose DACL grants only the managed account and Administrators. Container
+processes need an AppContainer ACE there as well, or `user32` initialization fails with
+`STATUS_DLL_INIT_FAILED`. Targets that never load `user32`, such as `cmd.exe`, are unaffected.
+With the switch, the broker passes `--allow-container-creation` to the console host. The host runs
+as the managed account, which has `WRITE_DAC` on its own window station, and before starting the
+target it adds these ACEs:
+
+| Object | Trustee | Mask | Granted rights |
+| --- | --- | --- | --- |
+| Console window station | `S-1-15-2-2` | `0x00020023` | `READ_CONTROL`, `WINSTA_ENUMDESKTOPS`, `WINSTA_READATTRIBUTES`, `WINSTA_ACCESSGLOBALATOMS` |
+| Its `Default` desktop | `S-1-15-2-2` | `0x00020081` | `READ_CONTROL`, `DESKTOP_READOBJECTS`, `DESKTOP_WRITEOBJECTS` |
+
+`--appcontainer-experimental` grants its own container SID the same window-station and desktop
+masks; it previously granted only `DESKTOP_READOBJECTS` on the desktop.
+
+`S-1-15-2-2` (all restricted application packages) also matches least-privilege containers. On
+2026-11-11 a fresh Sandbox measured these masks with PowerShell inside wxc-exec. Desktop masks
+without `DESKTOP_WRITEOBJECTS` failed, and no hook, journal, switch-desktop or create-window right
+was needed. PowerShell 7.6 inside wxc-exec then failed without the switch and succeeded with it,
+in console mode (session 0) and interactive mode (session 1). With `--low-integrity`, wxc-exec
+failed earlier, at `CreateProcessSecurityEnvironment` with access denied.
+
+**Security limitation: console window station.** Any AppContainer process that can reach the
+launch's hidden window station can read and write objects on its desktop, including the managed
+account's console-host windows. The ACEs grant no hooks, journaling, desktop switching or DAC
+changes. User Interface Privilege Isolation (UIPI) still applies between Low-integrity containers
+and Medium-integrity windows. The ACEs are not removed explicitly; they disappear when the
+window station is destroyed at the end of the launch's logon.
+
+**Security limitation: AppContainer namespace.** With the switch, the child can create objects
+and subdirectories in the caller session's `AppContainerNamedObjects` directory. It can pre-create
+`AppContainerNamedObjects\<package-SID>` for an AppContainer app of the caller's that has not
+started yet, potentially spoofing that app's IPC or denying it service. `READ_CONTROL` on
+`BaseNamedObjects` discloses only that directory's DACL. These directory grants are opt-in,
+apply only to interactive leases, don't inherit, and are removed with the rest of the lease. They
+grant no `WRITE_DAC` or `WRITE_OWNER`. Without the switch, the lease is unchanged.
+
 **Security limitation: shared named-object namespace.** Win32 needs directory creation rights
 before resolving named mutexes and events, including `Global\` event opens. Interactive mode
 leases these rights to the child's independent logon SID so applications such as PSReadLine can

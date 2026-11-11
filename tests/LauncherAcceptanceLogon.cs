@@ -194,9 +194,11 @@ namespace LaunchAs
         private IntPtr windowStation;
         private IntPtr desktop;
         private IntPtr namedObjectDirectory;
+        private IntPtr containerObjectDirectory;
         private byte[] originalWindowStation;
         private byte[] originalDesktop;
         private byte[] originalNamedObjectDirectory;
+        private byte[] originalContainerObjectDirectory;
 
         [StructLayout(LayoutKind.Sequential)]
         private struct UnicodeString
@@ -236,10 +238,10 @@ namespace LaunchAs
         private static extern bool SetKernelObjectSecurity(
             IntPtr handle, int requestedInformation, byte[] securityDescriptor);
 
-        private static IntPtr OpenNamedObjectDirectory()
+        private static IntPtr OpenNamedObjectDirectory(string directoryName)
         {
             string path = @"\Sessions\" +
-                System.Diagnostics.Process.GetCurrentProcess().SessionId + @"\BaseNamedObjects";
+                System.Diagnostics.Process.GetCurrentProcess().SessionId + @"\" + directoryName;
             var name = new UnicodeString
             {
                 Length = checked((ushort)(path.Length * 2)),
@@ -315,7 +317,8 @@ namespace LaunchAs
 
             try
             {
-                namedObjectDirectory = OpenNamedObjectDirectory();
+                namedObjectDirectory = OpenNamedObjectDirectory("BaseNamedObjects");
+                containerObjectDirectory = OpenNamedObjectDirectory("AppContainerNamedObjects");
                 var sid = new SecurityIdentifier(accountSid);
                 if (!namedObjectsOnly)
                 {
@@ -329,6 +332,12 @@ namespace LaunchAs
                 // directory rights needed to create objects and coordinate target leases.
                 Grant(namedObjectDirectory, originalNamedObjectDirectory, sid,
                     ReadControl | WriteDac | 0x000F, true);
+                // Session owners may also lease AppContainerNamedObjects for
+                // --allow-container-creation.
+                originalContainerObjectDirectory =
+                    ReadSecurityDescriptor(containerObjectDirectory, true);
+                Grant(containerObjectDirectory, originalContainerObjectDirectory, sid,
+                    ReadControl | WriteDac, true);
             }
             catch
             {
@@ -405,6 +414,12 @@ namespace LaunchAs
         {
             try
             {
+                if (containerObjectDirectory != IntPtr.Zero &&
+                    originalContainerObjectDirectory != null)
+                {
+                    WriteSecurityDescriptor(
+                        containerObjectDirectory, originalContainerObjectDirectory, true);
+                }
                 if (namedObjectDirectory != IntPtr.Zero && originalNamedObjectDirectory != null)
                 {
                     WriteSecurityDescriptor(namedObjectDirectory, originalNamedObjectDirectory, true);
@@ -420,6 +435,11 @@ namespace LaunchAs
             }
             finally
             {
+                if (containerObjectDirectory != IntPtr.Zero)
+                {
+                    CloseHandle(containerObjectDirectory);
+                    containerObjectDirectory = IntPtr.Zero;
+                }
                 if (namedObjectDirectory != IntPtr.Zero)
                 {
                     CloseHandle(namedObjectDirectory);

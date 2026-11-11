@@ -148,7 +148,8 @@ ExitCode RunBrokerConsole(const AccountIdentity& account, const Options& options
         options.restrictAccess,
         options.lowIntegrity,
         options.log,
-        options.appContainer);
+        options.appContainer,
+        options.allowContainerCreation);
     if (launchError != ERROR_SUCCESS)
     {
         if (launchError == ERROR_PIPE_BUSY)
@@ -284,8 +285,8 @@ ExitCode RunBrokerInteractive(const AccountIdentity& account, const Options& opt
                 options.log);
             SetEvent(launchCompleted.get());
         });
-    const DWORD coordinatorError =
-        CoordinateInteractiveDesktopLease(leasePipe.get(), nonce, launchCompleted.get());
+    const DWORD coordinatorError = CoordinateInteractiveDesktopLease(
+        leasePipe.get(), nonce, launchCompleted.get(), options.allowContainerCreation);
     launchWorker.join();
     if (launchError == ERROR_SUCCESS && coordinatorError == ERROR_SUCCESS)
     {

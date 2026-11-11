@@ -11,7 +11,7 @@
 namespace launch_as::test
 {
 
-[[nodiscard]] inline HANDLE OpenSessionNamedObjectDirectory()
+[[nodiscard]] inline HANDLE OpenSessionObjectDirectory(const std::wstring& directoryName)
 {
     DWORD sessionId = MAXDWORD;
     if (!ProcessIdToSessionId(GetCurrentProcessId(), &sessionId))
@@ -28,7 +28,7 @@ namespace launch_as::test
     {
         return nullptr;
     }
-    const std::wstring path = L"\\Sessions\\" + std::to_wstring(sessionId) + L"\\BaseNamedObjects";
+    const std::wstring path = L"\\Sessions\\" + std::to_wstring(sessionId) + L"\\" + directoryName;
     UNICODE_STRING name {};
     name.Length = static_cast<USHORT>(path.size() * sizeof(wchar_t));
     name.MaximumLength = name.Length;
@@ -38,6 +38,11 @@ namespace launch_as::test
     attributes.ObjectName = &name;
     HANDLE directory = nullptr;
     return openDirectory(&directory, READ_CONTROL, &attributes) >= 0 ? directory : nullptr;
+}
+
+[[nodiscard]] inline HANDLE OpenSessionNamedObjectDirectory()
+{
+    return OpenSessionObjectDirectory(L"BaseNamedObjects");
 }
 
 inline BOOL ReadInteractiveObjectSecurity(HANDLE object, bool kernelObject,

@@ -678,7 +678,7 @@ bool BuildConsoleLaunchRequest(std::wstring_view requestId, std::wstring_view pr
     std::span<const std::wstring> arguments, std::wstring_view workingDirectory,
     std::wstring_view pipeIn, std::wstring_view pipeOut, std::wstring_view pipeResize,
     bool inheritCursor, std::string& request, bool restrictAccess, bool lowIntegrity, bool log,
-    const AppContainerOptions& appContainer)
+    const AppContainerOptions& appContainer, bool allowContainerCreation)
 {
     if (!IsValidAppContainerOptions(appContainer) ||
         (appContainer.enabled && (restrictAccess || lowIntegrity)) || pipeIn.empty() ||
@@ -712,6 +712,10 @@ bool BuildConsoleLaunchRequest(std::wstring_view requestId, std::wstring_view pr
             AppendJsonString(request, appContainer.capabilities[index]);
         }
         request += ']';
+    }
+    if (allowContainerCreation)
+    {
+        request += ",\"allowContainerCreation\":true";
     }
     request += ",\"console\":{\"pipeIn\":";
     AppendJsonString(request, pipeIn);
@@ -787,6 +791,7 @@ ParseResult ParseBrokerRequest(std::string_view message, BrokerRequest& request)
     bool log = false;
     bool appContainer = false;
     bool capabilities = false;
+    bool allowContainerCreation = false;
     const bool parsed = ReadObject(reader,
         [&](std::wstring_view name)
         {
@@ -868,6 +873,11 @@ ParseResult ParseBrokerRequest(std::string_view message, BrokerRequest& request)
                        ReadStringArray(
                            reader, request.appContainer.capabilities, IsAppContainerCapability);
             }
+            if (name == L"allowContainerCreation")
+            {
+                return FirstSeen(allowContainerCreation) &&
+                       reader.Boolean(request.allowContainerCreation);
+            }
             return false;
         });
     if (!parsed || !reader.End() || !version || !requestId || !operation ||
@@ -880,7 +890,8 @@ ParseResult ParseBrokerRequest(std::string_view message, BrokerRequest& request)
     if (operationName == L"list")
     {
         if (profile || mode || arguments || workingDirectory || console || interactive || force ||
-            restrictAccess || lowIntegrity || log || appContainer || capabilities)
+            restrictAccess || lowIntegrity || log || appContainer || capabilities ||
+            allowContainerCreation)
         {
             return ParseResult::InvalidRequest;
         }
@@ -895,7 +906,7 @@ ParseResult ParseBrokerRequest(std::string_view message, BrokerRequest& request)
         operationName == L"delete")
     {
         if (mode || arguments || workingDirectory || console || interactive || restrictAccess ||
-            lowIntegrity || log || appContainer || capabilities)
+            lowIntegrity || log || appContainer || capabilities || allowContainerCreation)
         {
             return ParseResult::InvalidRequest;
         }
@@ -911,7 +922,8 @@ ParseResult ParseBrokerRequest(std::string_view message, BrokerRequest& request)
     }
     if (launchMode == LaunchMode::Interactive)
     {
-        if (appContainer || capabilities || console || !interactive ||
+        // Interactive container creation is a launcher-side lease; the broker never grants it.
+        if (appContainer || capabilities || allowContainerCreation || console || !interactive ||
             !IsInteractiveLeasePipeName(request.interactive.leasePipe) ||
             !IsRequestId(request.interactive.nonce))
         {

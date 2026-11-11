@@ -48,6 +48,11 @@ bool ParsePseudoConsoleHostInvocation(
             invocation.appContainer.enabled = true;
             continue;
         }
+        if (name == L"--allow-container-creation" && !invocation.allowContainerCreation)
+        {
+            invocation.allowContainerCreation = true;
+            continue;
+        }
         if (separatorIndex >= arguments.size())
         {
             return false;

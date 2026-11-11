@@ -271,7 +271,7 @@ BOOL CALLBACK IsWindowWithTitleVisible(HWND window, LPARAM context)
             connectError = ERROR_SUCCESS;
             if (targetWindowTitle.empty())
             {
-                serveError = launch_as::ServeInteractiveDesktopLease(pipe, nonce);
+                serveError = launch_as::ServeInteractiveDesktopLease(pipe, nonce, false);
             }
             else
             {
@@ -279,7 +279,7 @@ BOOL CALLBACK IsWindowWithTitleVisible(HWND window, LPARAM context)
                 std::thread server(
                     [&]()
                     {
-                        serveError = launch_as::ServeInteractiveDesktopLease(pipe, nonce);
+                        serveError = launch_as::ServeInteractiveDesktopLease(pipe, nonce, false);
                         serverFinished.store(true);
                     });
                 const ULONGLONG visibilityDeadline = GetTickCount64() + 15'000;

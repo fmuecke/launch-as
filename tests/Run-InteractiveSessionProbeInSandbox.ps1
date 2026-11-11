@@ -34,6 +34,8 @@ $callerCreated = $false
 $callerNamespaceAcl = $null
 $aclResultPath = $null
 $aclExitCodePath = $null
+$aclContainerResultPath = $null
+$aclContainerExitCodePath = $null
 $aclConcurrencyResultPath = $null
 $aclConcurrencyExitCodePath = $null
 $handshakeCoordinatorResultPath = $null
@@ -56,6 +58,91 @@ function Read-ProbeResult {
         }
     }
     return $result
+}
+
+# Runs the ACL lease probe as the standard caller and returns its exit code and parsed result.
+function Invoke-AclLeaseProbe {
+    param(
+        [Parameter(Mandatory)] [string] $ResultPath,
+        [Parameter(Mandatory)] [string] $ExitCodePath,
+        [Parameter(Mandatory)] [string] $WrapperPath,
+        [Parameter(Mandatory)] [PSCredential] $Credential,
+        [switch] $AllowContainerCreation
+    )
+
+    $mode = if ($AllowContainerCreation) { ' --allow-container-creation' } else { '' }
+    @(
+        '@echo off'
+        ('"{0}" "{1}"{2}' -f $aclProbePath, $ResultPath, $mode)
+        'set "probeExitCode=%ERRORLEVEL%"'
+        ('> "{0}" echo %probeExitCode%' -f $ExitCodePath)
+        'exit /b %probeExitCode%'
+    ) | Set-Content -LiteralPath $WrapperPath -Encoding Ascii
+    $aclProbe = Start-Process `
+        -FilePath $env:ComSpec `
+        -ArgumentList @('/d', '/s', '/c', ('"{0}"' -f $WrapperPath)) `
+        -Credential $Credential `
+        -LoadUserProfile `
+        -WorkingDirectory $workDirectory `
+        -WindowStyle Hidden `
+        -PassThru
+    if (-not $aclProbe.WaitForExit(30000)) {
+        Stop-Process -Id $aclProbe.Id -Force -ErrorAction SilentlyContinue
+        throw "The standard-caller ACL lease probe$mode timed out."
+    }
+    $aclProbe.Refresh()
+    if (-not (Test-Path -LiteralPath $ResultPath -PathType Leaf)) {
+        throw "The standard-caller ACL lease probe$mode did not create its result."
+    }
+    if (-not (Test-Path -LiteralPath $ExitCodePath -PathType Leaf)) {
+        throw "The standard-caller ACL lease probe$mode did not create its exit-code result."
+    }
+    $probeExitCode = [int] (Get-Content -LiteralPath $ExitCodePath -Raw).Trim()
+    $result = Read-ProbeResult -Path $ResultPath
+    $requiredKeys = @(
+        'callerIsAdministrator',
+        'callerElevated',
+        'callerSid',
+        'windowStationLeaseAdded',
+        'windowStationLeaseRemoved',
+        'desktopLeaseAdded',
+        'desktopLeaseRemoved',
+        'namedObjectDirectoryLeaseAdded',
+        'namedObjectDirectoryLeaseRemoved',
+        'allowContainerCreation',
+        'leaseMasksMatch',
+        'daclSemanticallyRestored',
+        'independentDaclSemanticallyRestored',
+        'probeSucceeded')
+    if ($AllowContainerCreation) {
+        $requiredKeys += @(
+            'appContainerNamedObjectDirectoryLeaseAdded',
+            'appContainerNamedObjectDirectoryLeaseRemoved',
+            'appContainerNamedObjectDirectoryDaclSemanticallyRestored')
+    }
+    foreach ($key in $requiredKeys) {
+        if (-not $result.ContainsKey($key)) {
+            throw "The ACL lease probe$mode omitted the required field '$key'."
+        }
+    }
+    $expectedFlags = @{
+        callerIsAdministrator = 'false'
+        callerElevated = 'false'
+        allowContainerCreation = if ($AllowContainerCreation) { 'true' } else { 'false' }
+    }
+    if ($probeExitCode -ne 0) {
+        throw "The standard-caller ACL lease probe$mode failed with exit code '$probeExitCode'.`n$((Get-Content -LiteralPath $ResultPath) -join [Environment]::NewLine)"
+    }
+    foreach ($key in $requiredKeys) {
+        if ($key -eq 'callerSid') {
+            continue
+        }
+        $expected = if ($expectedFlags.ContainsKey($key)) { $expectedFlags[$key] } else { 'true' }
+        if ($result[$key] -ne $expected) {
+            throw "The standard-caller ACL lease probe$mode failed with exit code '$probeExitCode' ($key=$($result[$key]), expected $expected).`n$((Get-Content -LiteralPath $ResultPath) -join [Environment]::NewLine)"
+        }
+    }
+    return @{ ExitCode = $probeExitCode; Result = $result }
 }
 
 Remove-Item -LiteralPath $sharedResultPath -Force -ErrorAction SilentlyContinue
@@ -237,63 +324,22 @@ try {
     if ($LASTEXITCODE -ne 0) {
         throw "Granting standard target accounts access to $aclResultDirectory failed."
     }
-    @(
-        '@echo off'
-        ('"{0}" "{1}"' -f $aclProbePath, $aclResultPath)
-        'set "probeExitCode=%ERRORLEVEL%"'
-        ('> "{0}" echo %probeExitCode%' -f $aclExitCodePath)
-        'exit /b %probeExitCode%'
-    ) | Set-Content -LiteralPath $aclWrapperPath -Encoding Ascii
-    $aclProbe = Start-Process `
-        -FilePath $env:ComSpec `
-        -ArgumentList @('/d', '/s', '/c', ('"{0}"' -f $aclWrapperPath)) `
+    $aclRun = Invoke-AclLeaseProbe `
+        -ResultPath $aclResultPath `
+        -ExitCodePath $aclExitCodePath `
+        -WrapperPath $aclWrapperPath `
+        -Credential $callerCredential
+    $probeExitCode = $aclRun.ExitCode
+    $aclResult = $aclRun.Result
+    $aclContainerResultPath = Join-Path $aclResultDirectory 'acl-lease-container-result.txt'
+    $aclContainerExitCodePath = Join-Path $aclResultDirectory 'acl-probe-container-exit-code.txt'
+    $aclContainerRun = Invoke-AclLeaseProbe `
+        -ResultPath $aclContainerResultPath `
+        -ExitCodePath $aclContainerExitCodePath `
+        -WrapperPath (Join-Path $workDirectory 'Run-InteractiveAclLeaseContainerProbe.cmd') `
         -Credential $callerCredential `
-        -LoadUserProfile `
-        -WorkingDirectory $workDirectory `
-        -WindowStyle Hidden `
-        -PassThru
-    if (-not $aclProbe.WaitForExit(30000)) {
-        Stop-Process -Id $aclProbe.Id -Force -ErrorAction SilentlyContinue
-        throw 'The standard-caller ACL lease probe timed out.'
-    }
-    $aclProbe.Refresh()
-    if (-not (Test-Path -LiteralPath $aclResultPath -PathType Leaf)) {
-        throw 'The standard-caller ACL lease probe did not create its result.'
-    }
-    if (-not (Test-Path -LiteralPath $aclExitCodePath -PathType Leaf)) {
-        throw 'The standard-caller ACL lease probe did not create its exit-code result.'
-    }
-    $probeExitCode = [int] (Get-Content -LiteralPath $aclExitCodePath -Raw).Trim()
-    $aclResult = Read-ProbeResult -Path $aclResultPath
-    foreach ($key in @(
-            'callerIsAdministrator',
-            'callerElevated',
-            'callerSid',
-            'windowStationLeaseAdded',
-            'windowStationLeaseRemoved',
-            'desktopLeaseAdded',
-            'desktopLeaseRemoved',
-            'daclSemanticallyRestored',
-            'independentDaclSemanticallyRestored',
-            'probeSucceeded')) {
-        if (-not $aclResult.ContainsKey($key)) {
-            throw "The ACL lease probe omitted the required field '$key'."
-        }
-    }
-    if ($probeExitCode -ne 0 -or
-        $aclResult['callerIsAdministrator'] -ne 'false' -or
-        $aclResult['callerElevated'] -ne 'false' -or
-        $aclResult['windowStationLeaseAdded'] -ne 'true' -or
-        $aclResult['windowStationLeaseRemoved'] -ne 'true' -or
-        $aclResult['desktopLeaseAdded'] -ne 'true' -or
-        $aclResult['desktopLeaseRemoved'] -ne 'true' -or
-        $aclResult['namedObjectDirectoryLeaseAdded'] -ne 'true' -or
-        $aclResult['namedObjectDirectoryLeaseRemoved'] -ne 'true' -or
-        $aclResult['daclSemanticallyRestored'] -ne 'true' -or
-        $aclResult['independentDaclSemanticallyRestored'] -ne 'true' -or
-        $aclResult['probeSucceeded'] -ne 'true') {
-        throw "The standard-caller ACL lease probe failed with exit code '$probeExitCode'.`n$((Get-Content -LiteralPath $aclResultPath) -join [Environment]::NewLine)"
-    }
+        -AllowContainerCreation
+    $aclContainerResult = $aclContainerRun.Result
 
     $aclConcurrencyResultPath = Join-Path $aclResultDirectory 'acl-concurrency-result.txt'
     $aclConcurrencyExitCodePath = Join-Path $aclResultDirectory 'acl-concurrency-exit-code.txt'
@@ -469,6 +515,12 @@ try {
         "acl.daclSemanticallyRestored=$($aclResult['daclSemanticallyRestored'])"
         "acl.independentDaclSemanticallyRestored=$($aclResult['independentDaclSemanticallyRestored'])"
         "acl.probeSucceeded=$($aclResult['probeSucceeded'])"
+        "acl.container.exitCode=$($aclContainerRun.ExitCode)"
+        "acl.container.appContainerNamedObjectDirectoryMask=$($aclContainerResult['appContainerNamedObjectDirectoryMask'])"
+        "acl.container.appContainerNamedObjectDirectoryLeaseAdded=$($aclContainerResult['appContainerNamedObjectDirectoryLeaseAdded'])"
+        "acl.container.appContainerNamedObjectDirectoryLeaseRemoved=$($aclContainerResult['appContainerNamedObjectDirectoryLeaseRemoved'])"
+        "acl.container.independentDaclSemanticallyRestored=$($aclContainerResult['independentDaclSemanticallyRestored'])"
+        "acl.container.probeSucceeded=$($aclContainerResult['probeSucceeded'])"
         "acl.concurrentProbeSucceeded=$($aclConcurrencyResult['probeSucceeded'])"
         "handshake.clientIsLocalSystem=$($handshakeClientResult['clientIsLocalSystem'])"
         "handshake.acquireError=$($handshakeClientResult['acquireError'])"
@@ -497,6 +549,8 @@ catch {
             $systemResultPath,
             $aclResultPath,
             $aclExitCodePath,
+            $aclContainerResultPath,
+            $aclContainerExitCodePath,
             $aclConcurrencyResultPath,
             $aclConcurrencyExitCodePath,
             $handshakeCoordinatorResultPath,

@@ -11,9 +11,9 @@ namespace launch_as
 {
 
 [[nodiscard]] DWORD CreateInteractiveDesktopLeasePipe(std::wstring_view pipeName, HANDLE& pipe);
-[[nodiscard]] DWORD CoordinateInteractiveDesktopLease(
-    HANDLE pipe, std::wstring_view expectedNonce, HANDLE launchCompletedEvent);
+[[nodiscard]] DWORD CoordinateInteractiveDesktopLease(HANDLE pipe, std::wstring_view expectedNonce,
+    HANDLE launchCompletedEvent, bool allowContainerCreation);
 [[nodiscard]] DWORD ServeInteractiveDesktopLease(
-    HANDLE connectedPipe, std::wstring_view expectedNonce);
+    HANDLE connectedPipe, std::wstring_view expectedNonce, bool allowContainerCreation);
 
 } // namespace launch_as

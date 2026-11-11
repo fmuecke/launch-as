@@ -178,6 +178,57 @@ int wmain()
             return 1;
         }
     }
+    const auto containerCreation = Parse(std::array {
+        L"launch-as.exe",
+        L"--user",
+        L"LaunchAsUser",
+        L"--mode",
+        L"interactive",
+        L"--allow-container-creation",
+        L"--",
+        L"C:\\Windows\\System32\\cmd.exe"
+    });
+    const auto consoleContainerCreation = Parse(std::array {
+        L"launch-as.exe",
+        L"--user",
+        L"LaunchAsUser",
+        L"--mode",
+        L"console",
+        L"--allow-container-creation",
+        L"--",
+        L"C:\\Windows\\System32\\cmd.exe"
+    });
+    const auto defaultModeContainerCreation = Parse(std::array {
+        L"launch-as.exe",
+        L"--user",
+        L"LaunchAsUser",
+        L"--allow-container-creation",
+        L"--",
+        L"C:\\Windows\\System32\\cmd.exe"
+    });
+    const auto repeatedContainerCreation = Parse(std::array {
+        L"launch-as.exe",
+        L"--user",
+        L"LaunchAsUser",
+        L"--mode",
+        L"interactive",
+        L"--allow-container-creation",
+        L"--allow-container-creation",
+        L"--",
+        L"C:\\Windows\\System32\\cmd.exe"
+    });
+    if (!Expect(containerCreation && containerCreation->allowContainerCreation &&
+                    !containerCreation->restrictAccess && !containerCreation->lowIntegrity,
+            L"Interactive container creation was not accepted independently.") ||
+        !Expect(consoleContainerCreation && consoleContainerCreation->allowContainerCreation &&
+                    defaultModeContainerCreation &&
+                    defaultModeContainerCreation->allowContainerCreation &&
+                    defaultModeContainerCreation->sessionMode == launch_as::SessionMode::Console,
+            L"Container creation was rejected in console mode.") ||
+        !Expect(!repeatedContainerCreation, L"Repeated container creation was accepted."))
+    {
+        return 1;
+    }
     const auto defaultConsole = Parse(std::array {
         L"launch-as.exe", L"--user", L"LaunchAsUser", L"--", L"C:\\Windows\\System32\\cmd.exe"
     });
@@ -229,7 +280,8 @@ int wmain()
                               explicitConsole->sessionMode == launch_as::SessionMode::Console,
                        L"Explicit console mode was rejected.") &&
                    Expect(interactive &&
-                              interactive->sessionMode == launch_as::SessionMode::Interactive,
+                              interactive->sessionMode == launch_as::SessionMode::Interactive &&
+                              !interactive->allowContainerCreation,
                        L"Interactive mode was rejected.") &&
                    Expect(!unknownMode, L"An unknown launcher mode was accepted.") &&
                    Expect(!repeatedMode, L"A repeated launcher mode was accepted.")

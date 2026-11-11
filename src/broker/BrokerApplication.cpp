@@ -59,6 +59,8 @@ void AuditRequest(BrokerAuditEvent event, WORD type, const BrokerRequest& reques
         L"restrictAccess=" + std::wstring(request.restrictAccess ? L"true" : L"false"),
         L"lowIntegrity=" + std::wstring(request.lowIntegrity ? L"true" : L"false"),
         L"log=" + std::wstring(request.log ? L"true" : L"false"),
+        L"allowContainerCreation=" +
+            std::wstring(request.allowContainerCreation ? L"true" : L"false"),
         L"result=" + std::wstring(result == ERROR_SUCCESS ? L"allowed" : L"rejected"),
         L"processId=" + std::to_wstring(processId),
         L"win32Error=" + std::to_wstring(result),
@@ -386,6 +388,10 @@ DWORD BrokerApplication::Launch(
             conhostArguments.insert(
                 conhostArguments.end(), {L"--appcontainer-capability", capability});
         }
+    }
+    if (request.allowContainerCreation)
+    {
+        conhostArguments.emplace_back(L"--allow-container-creation");
     }
     conhostArguments.insert(conhostArguments.end(),
         {L"--pipe-in",

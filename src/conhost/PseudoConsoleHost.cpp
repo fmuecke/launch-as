@@ -142,6 +142,28 @@ ExitCode RunPseudoConsoleHost(std::span<wchar_t*> arguments)
             return ExitFailure;
         }
     }
+    if (invocation.allowContainerCreation)
+    {
+        // Session-0 console window stations grant only the managed account. Container processes
+        // the target starts also need an AppContainer ACE to initialize user32; S-1-15-2-2 (all
+        // restricted application packages) also covers least-privilege containers.
+        LocalAllocation<PSID> containers;
+        if (!ConvertStringSidToSidW(L"S-1-15-2-2", containers.address()))
+        {
+            const DWORD sidError = GetLastError();
+            std::wcerr << L"Could not prepare container window access: "
+                       << FormatWindowsError(sidError) << L"\n";
+            return ExitFailure;
+        }
+        std::wstring failureContext;
+        const DWORD grantError = GrantContainerWindowAccess(containers.get(), failureContext);
+        if (grantError != ERROR_SUCCESS)
+        {
+            std::wcerr << L"Could not prepare container window access: "
+                       << FormatWindowsError(grantError) << L"\nStep: " << failureContext << L"\n";
+            return ExitFailure;
+        }
+    }
     PseudoConsoleSession pseudoConsole;
     std::wstring terminalError;
     if (!pseudoConsole.Initialize(terminalSize,

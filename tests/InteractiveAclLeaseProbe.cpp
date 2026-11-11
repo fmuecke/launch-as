@@ -179,7 +179,10 @@ void WriteLease(std::ofstream& output, std::string_view name,
 
 int wmain(int argumentCount, wchar_t* arguments[])
 {
-    if (argumentCount != 2)
+    // Usage: LauncherInteractiveAclLeaseProbe <result-file> [--allow-container-creation]
+    const bool allowContainerCreation =
+        argumentCount == 3 && std::wstring_view(arguments[2]) == L"--allow-container-creation";
+    if (argumentCount != 2 && !allowContainerCreation)
     {
         return ERROR_INVALID_PARAMETER;
     }
@@ -241,12 +244,22 @@ int wmain(int argumentCount, wchar_t* arguments[])
     HDESK snapshotDesktop = OpenDesktopW(L"Default", 0, FALSE, READ_CONTROL);
     const DWORD snapshotDesktopError = snapshotDesktop != nullptr ? ERROR_SUCCESS : GetLastError();
     HANDLE snapshotNamedObjects = launch_as::test::OpenSessionNamedObjectDirectory();
+    HANDLE snapshotContainerObjects =
+        allowContainerCreation
+            ? launch_as::test::OpenSessionObjectDirectory(L"AppContainerNamedObjects")
+            : nullptr;
     std::wstring originalWindowStationDacl;
     std::wstring originalDesktopDacl;
     std::wstring originalNamedObjectsDacl;
+    std::wstring originalContainerObjectsDacl;
     const DWORD originalNamedObjectsDaclError =
         snapshotNamedObjects != nullptr
             ? ReadDaclSddl(snapshotNamedObjects, originalNamedObjectsDacl, true)
+            : ERROR_INVALID_HANDLE;
+    const DWORD originalContainerObjectsDaclError =
+        !allowContainerCreation ? ERROR_SUCCESS
+        : snapshotContainerObjects != nullptr
+            ? ReadDaclSddl(snapshotContainerObjects, originalContainerObjectsDacl, true)
             : ERROR_INVALID_HANDLE;
     const DWORD originalWindowStationDaclError =
         snapshotWindowStation != nullptr
@@ -264,10 +277,12 @@ int wmain(int argumentCount, wchar_t* arguments[])
     const DWORD sidError = convertedSid ? ERROR_SUCCESS : GetLastError();
 
     launch_as::InteractiveDesktopAclLease lease;
-    const DWORD acquireError = leaseSid != nullptr ? lease.Acquire(leaseSid) : ERROR_INVALID_SID;
+    const DWORD acquireError =
+        leaseSid != nullptr ? lease.Acquire(leaseSid, allowContainerCreation) : ERROR_INVALID_SID;
     ACCESS_MASK windowStationMask = 0;
     ACCESS_MASK desktopMask = 0;
     ACCESS_MASK namedObjectsMask = 0;
+    ACCESS_MASK containerObjectsMask = 0;
     const DWORD windowStationMaskError =
         acquireError == ERROR_SUCCESS
             ? ReadLeaseMask(snapshotWindowStation, leaseSid, windowStationMask)
@@ -279,17 +294,31 @@ int wmain(int argumentCount, wchar_t* arguments[])
         acquireError == ERROR_SUCCESS
             ? ReadLeaseMask(snapshotNamedObjects, leaseSid, namedObjectsMask, true)
             : acquireError;
+    const DWORD containerObjectsMaskError =
+        !allowContainerCreation ? ERROR_SUCCESS
+        : acquireError == ERROR_SUCCESS
+            ? ReadLeaseMask(snapshotContainerObjects, leaseSid, containerObjectsMask, true)
+            : acquireError;
+    const ACCESS_MASK expectedNamedObjectsMask = allowContainerCreation ? 0x0002000f : 0x000f;
     const bool masksMatch =
         windowStationMaskError == ERROR_SUCCESS && desktopMaskError == ERROR_SUCCESS &&
-        namedObjectsMaskError == ERROR_SUCCESS && windowStationMask == 0x00020366 &&
-        desktopMask == 0x000200cf && namedObjectsMask == 0x000f;
+        namedObjectsMaskError == ERROR_SUCCESS && containerObjectsMaskError == ERROR_SUCCESS &&
+        windowStationMask == 0x00020366 && desktopMask == 0x000200cf &&
+        namedObjectsMask == expectedNamedObjectsMask &&
+        (!allowContainerCreation || containerObjectsMask == 0x000f);
     const DWORD releaseError = acquireError == ERROR_SUCCESS ? lease.Release() : acquireError;
     std::wstring finalWindowStationDacl;
     std::wstring finalDesktopDacl;
     std::wstring finalNamedObjectsDacl;
+    std::wstring finalContainerObjectsDacl;
     const DWORD finalNamedObjectsDaclError =
         snapshotNamedObjects != nullptr
             ? ReadDaclSddl(snapshotNamedObjects, finalNamedObjectsDacl, true)
+            : ERROR_INVALID_HANDLE;
+    const DWORD finalContainerObjectsDaclError =
+        !allowContainerCreation ? ERROR_SUCCESS
+        : snapshotContainerObjects != nullptr
+            ? ReadDaclSddl(snapshotContainerObjects, finalContainerObjectsDacl, true)
             : ERROR_INVALID_HANDLE;
     const DWORD finalWindowStationDaclError =
         snapshotWindowStation != nullptr
@@ -306,6 +335,10 @@ int wmain(int argumentCount, wchar_t* arguments[])
     {
         CloseHandle(snapshotNamedObjects);
     }
+    if (snapshotContainerObjects != nullptr)
+    {
+        CloseHandle(snapshotContainerObjects);
+    }
     if (snapshotWindowStation != nullptr)
     {
         CloseWindowStation(snapshotWindowStation);
@@ -318,6 +351,7 @@ int wmain(int argumentCount, wchar_t* arguments[])
     const auto& windowStationLease = lease.windowStationStatus();
     const auto& desktopLease = lease.desktopStatus();
     const auto& namedObjectsLease = lease.namedObjectDirectoryStatus();
+    const auto& containerObjectsLease = lease.appContainerNamedObjectDirectoryStatus();
     std::ofstream output(std::filesystem::path(arguments[1]), std::ios::binary | std::ios::trunc);
     if (!output)
     {
@@ -340,13 +374,20 @@ int wmain(int argumentCount, wchar_t* arguments[])
     output << "windowStationMask=" << windowStationMask << '\n';
     output << "desktopMask=" << desktopMask << '\n';
     output << "namedObjectDirectoryMask=" << namedObjectsMask << '\n';
+    output << "allowContainerCreation=" << (allowContainerCreation ? "true" : "false") << '\n';
+    output << "appContainerNamedObjectDirectoryMask=" << containerObjectsMask << '\n';
     output << "leaseMasksMatch=" << (masksMatch ? "true" : "false") << '\n';
     output << "releaseError=" << releaseError << '\n';
     WriteLease(output, "windowStation", windowStationLease);
     WriteLease(output, "desktop", desktopLease);
     WriteLease(output, "namedObjectDirectory", namedObjectsLease);
-    const bool restored =
-        windowStationLease.restored && desktopLease.restored && namedObjectsLease.restored;
+    if (allowContainerCreation)
+    {
+        WriteLease(output, "appContainerNamedObjectDirectory", containerObjectsLease);
+    }
+    const bool restored = windowStationLease.restored && desktopLease.restored &&
+                          namedObjectsLease.restored &&
+                          (!allowContainerCreation || containerObjectsLease.restored);
     output << "daclSemanticallyRestored=" << (restored ? "true" : "false") << '\n';
     const bool independentlyRestored = originalWindowStationDaclError == ERROR_SUCCESS &&
                                        originalDesktopDaclError == ERROR_SUCCESS &&
@@ -356,7 +397,10 @@ int wmain(int argumentCount, wchar_t* arguments[])
                                        finalNamedObjectsDaclError == ERROR_SUCCESS &&
                                        originalWindowStationDacl == finalWindowStationDacl &&
                                        originalDesktopDacl == finalDesktopDacl &&
-                                       originalNamedObjectsDacl == finalNamedObjectsDacl;
+                                       originalNamedObjectsDacl == finalNamedObjectsDacl &&
+                                       originalContainerObjectsDaclError == ERROR_SUCCESS &&
+                                       finalContainerObjectsDaclError == ERROR_SUCCESS &&
+                                       originalContainerObjectsDacl == finalContainerObjectsDacl;
     output << "independentDaclSemanticallyRestored=" << (independentlyRestored ? "true" : "false")
            << '\n';
 
@@ -368,7 +412,8 @@ int wmain(int argumentCount, wchar_t* arguments[])
         elevation.TokenIsElevated == 0 && !isAdministrator && sidError == ERROR_SUCCESS &&
         acquireError == ERROR_SUCCESS && releaseError == ERROR_SUCCESS && independentlyRestored &&
         masksMatch && LeaseSucceeded(windowStationLease) && LeaseSucceeded(desktopLease) &&
-        LeaseSucceeded(namedObjectsLease);
+        LeaseSucceeded(namedObjectsLease) &&
+        (!allowContainerCreation || LeaseSucceeded(containerObjectsLease));
     output << "probeSucceeded=" << (success ? "true" : "false") << '\n';
     output.flush();
     const bool outputSucceeded = output.good();

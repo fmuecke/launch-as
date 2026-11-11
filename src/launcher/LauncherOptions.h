@@ -32,6 +32,7 @@ struct Options
     bool restrictAccess = false;
     bool lowIntegrity = false;
     bool log = false;
+    bool allowContainerCreation = false;
     AppContainerOptions appContainer;
 };
 

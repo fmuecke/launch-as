@@ -111,6 +111,18 @@ $scriptText = @(
     $interactiveAcceptanceText
 ) -join `
     [Environment]::NewLine
+foreach ($requiredText in @(
+        "Arguments = @('--allow-container-creation')",
+        'appContainerNamedObjectDirectoryLeaseAdded=true',
+        'appContainerNamedObjectDirectoryLeaseRemoved=true',
+        'appContainerNamedObjectDirectoryDaclSemanticallyRestored=true')) {
+    if ($interactiveAcceptanceText -notmatch [regex]::Escape($requiredText)) {
+        throw "The interactive acceptance must assert the container-creation ACL lease: $requiredText"
+    }
+}
+if ($logonHelperText -notmatch [regex]::Escape('OpenNamedObjectDirectory("AppContainerNamedObjects")')) {
+    throw 'The logon helper must grant the caller AppContainerNamedObjects lease rights.'
+}
 $immutableRevision = '7b4d862ab00465b06028b11ee4981c48c398602a'
 $expectedHash = 'B23495DFF238F65FDD69869BFD58481032BD3F9BA0A7E9D001EDF4444FB4C78C'
 if ($runnerText -notmatch [regex]::Escape("/raw/$immutableRevision/WindowsSandboxTest.psm1")) {

@@ -51,6 +51,7 @@ Set-Acl -LiteralPath $reportDirectory -AclObject $reportAcl
 
 $reportPath = Join-Path $reportDirectory 'target.txt'
 $aclLeaseReportPath = Join-Path $reportDirectory 'acl-lease.txt'
+$aclLeaseContainerReportPath = Join-Path $reportDirectory 'acl-lease-container.txt'
 $stdoutPath = Join-Path $reportDirectory 'launcher.stdout.txt'
 $stderrPath = Join-Path $reportDirectory 'launcher.stderr.txt'
 $exitCodePath = Join-Path $reportDirectory 'launcher.exit-code.txt'
@@ -64,14 +65,36 @@ $callerEvent = [Threading.EventWaitHandle]::new(
     $false, [Threading.EventResetMode]::ManualReset, $callerEventName)
 
 try {
-    & $aclLeaseProbe $aclLeaseReportPath
-    $aclLeaseExitCode = $LASTEXITCODE
-    if (-not (Test-Path -LiteralPath $aclLeaseReportPath -PathType Leaf)) {
-        throw 'The installed caller ACL lease probe did not write its report.'
-    }
-    $aclLeaseReport = Get-Content -LiteralPath $aclLeaseReportPath -Raw
-    if ($aclLeaseExitCode -ne 0 -or $aclLeaseReport -notmatch '(?m)^probeSucceeded=true\s*$') {
-        throw "The installed caller could not lease its desktop (exit $aclLeaseExitCode).`n$aclLeaseReport"
+    foreach ($aclLeaseRun in @(
+            @{ Path = $aclLeaseReportPath; Arguments = @(); Container = 'false' },
+            @{
+                Path = $aclLeaseContainerReportPath
+                Arguments = @('--allow-container-creation')
+                Container = 'true'
+            })) {
+        & $aclLeaseProbe $aclLeaseRun.Path @($aclLeaseRun.Arguments)
+        $aclLeaseExitCode = $LASTEXITCODE
+        if (-not (Test-Path -LiteralPath $aclLeaseRun.Path -PathType Leaf)) {
+            throw "The installed caller ACL lease probe $($aclLeaseRun.Arguments) did not write its report."
+        }
+        $aclLeaseReport = Get-Content -LiteralPath $aclLeaseRun.Path -Raw
+        $expectedLines = @(
+            'probeSucceeded=true',
+            'leaseMasksMatch=true',
+            'independentDaclSemanticallyRestored=true',
+            "allowContainerCreation=$($aclLeaseRun.Container)")
+        if ($aclLeaseRun.Container -eq 'true') {
+            $expectedLines += @(
+                'appContainerNamedObjectDirectoryLeaseAdded=true',
+                'appContainerNamedObjectDirectoryLeaseRemoved=true',
+                'appContainerNamedObjectDirectoryDaclSemanticallyRestored=true')
+        }
+        foreach ($expectedLine in $expectedLines) {
+            if ($aclLeaseExitCode -ne 0 -or
+                $aclLeaseReport -notmatch ('(?m)^{0}\s*$' -f [regex]::Escape($expectedLine))) {
+                throw "The installed caller could not lease its desktop $($aclLeaseRun.Arguments) (exit $aclLeaseExitCode, missing $expectedLine).`n$aclLeaseReport"
+            }
+        }
     }
 
     @(
@@ -154,7 +177,8 @@ finally {
     if (Test-Path -LiteralPath $stderrPath -PathType Leaf) {
         Get-Content -LiteralPath $stderrPath | Write-Host
     }
-    foreach ($probeReport in @($aclLeaseReportPath, $reportPath, $exitCodePath)) {
+    foreach ($probeReport in @(
+            $aclLeaseReportPath, $aclLeaseContainerReportPath, $reportPath, $exitCodePath)) {
         if (Test-Path -LiteralPath $probeReport -PathType Leaf) {
             Write-Host ([IO.Path]::GetFileName($probeReport))
             Get-Content -LiteralPath $probeReport | Write-Host

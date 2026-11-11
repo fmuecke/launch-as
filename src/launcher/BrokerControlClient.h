@@ -46,7 +46,7 @@ class BrokerControlConnection final
     std::span<const std::wstring> arguments, std::wstring_view workingDirectory,
     const TerminalPipeNames& pipes, bool inheritCursor, BrokerControlConnection& connection,
     DWORD& processId, bool restrictAccess = false, bool lowIntegrity = false, bool log = false,
-    const AppContainerOptions& appContainer = {});
+    const AppContainerOptions& appContainer = {}, bool allowContainerCreation = false);
 [[nodiscard]] DWORD WaitForBrokerConsoleExit(
     BrokerControlConnection& connection, DWORD& exitCode, std::wstring& diagnostics);
 

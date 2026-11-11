@@ -212,7 +212,7 @@ void CloseWorker(Worker& worker)
             break;
         }
         launch_as::InteractiveDesktopAclLease lease;
-        result = lease.Acquire(sid);
+        result = lease.Acquire(sid, false);
         if (result != ERROR_SUCCESS)
         {
             break;

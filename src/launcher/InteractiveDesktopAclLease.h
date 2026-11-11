@@ -32,11 +32,15 @@ class InteractiveDesktopAclLease final
     InteractiveDesktopAclLease(const InteractiveDesktopAclLease&) = delete;
     InteractiveDesktopAclLease& operator=(const InteractiveDesktopAclLease&) = delete;
 
-    [[nodiscard]] DWORD Acquire(PSID childLogonSid);
+    // allowContainerCreation additionally leases the directory rights CreateProcess needs to
+    // create AppContainer-based (lowbox) tokens in the caller's session.
+    [[nodiscard]] DWORD Acquire(PSID childLogonSid, bool allowContainerCreation);
     [[nodiscard]] DWORD Release();
     [[nodiscard]] const InteractiveObjectAclLeaseStatus& windowStationStatus() const noexcept;
     [[nodiscard]] const InteractiveObjectAclLeaseStatus& desktopStatus() const noexcept;
     [[nodiscard]] const InteractiveObjectAclLeaseStatus& namedObjectDirectoryStatus()
+        const noexcept;
+    [[nodiscard]] const InteractiveObjectAclLeaseStatus& appContainerNamedObjectDirectoryStatus()
         const noexcept;
 
   private:
@@ -58,10 +62,12 @@ class InteractiveDesktopAclLease final
     HWINSTA windowStation_ = nullptr;
     HDESK desktop_ = nullptr;
     HANDLE namedObjectDirectory_ = nullptr;
+    HANDLE appContainerNamedObjectDirectory_ = nullptr;
     std::vector<BYTE> childLogonSid_;
     ObjectLease windowStationLease_;
     ObjectLease desktopLease_;
     ObjectLease namedObjectDirectoryLease_;
+    ObjectLease appContainerNamedObjectDirectoryLease_;
 };
 
 } // namespace launch_as

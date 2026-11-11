@@ -241,6 +241,17 @@ force, and the child never gains the caller's logon SID. Lease removal does not 
 handles or delete objects kept alive by other processes. See [the threat model](THREAT_MODEL.md)
 for the accepted shared-session risks.
 
+With `--allow-container-creation`, the launcher-side lease adds `READ_CONTROL` to that ACE
+(`0x0002000F`). It also adds a non-inheritable `0x0000000F` ACE on
+`\Sessions\<caller-session>\AppContainerNamedObjects`, so the child can create AppContainer
+(lowbox) tokens. For interactive launches the switch changes only the launcher's lease; the
+broker rejects `allowContainerCreation` on interactive requests.
+
+Console launch requests may carry `"allowContainerCreation":true`. The broker then passes
+`--allow-container-creation` to the console host. Running as the managed account, the host grants
+`S-1-15-2-2` access to its own session-0 window station and desktop before starting the target.
+Management requests reject the field. See [the threat model](THREAT_MODEL.md) for the masks.
+
 #### 7.2.2 No normal-user token helper
 
 Do not move GUI or terminal plumbing into a helper running as the interactive user if that requires

@@ -290,6 +290,59 @@ int wmain()
     {
         return 1;
     }
+    for (const bool allowContainerCreation : {false, true})
+    {
+        std::string encoded;
+        if (!Expect(launch_as::broker::BuildConsoleLaunchRequest(
+                        L"123e4567-e89b-12d3-a456-426614174000",
+                        L"LaunchAsUser",
+                        scopeArguments,
+                        L"C:\\repo",
+                        L"\\\\.\\pipe\\launch-as-scope-in",
+                        L"\\\\.\\pipe\\launch-as-scope-out",
+                        L"\\\\.\\pipe\\launch-as-scope-resize",
+                        false,
+                        encoded,
+                        false,
+                        false,
+                        false,
+                        {},
+                        allowContainerCreation) &&
+                        launch_as::broker::ParseBrokerRequest(encoded, request) ==
+                            launch_as::broker::ParseResult::Success &&
+                        request.allowContainerCreation == allowContainerCreation &&
+                        (encoded.find("allowContainerCreation") != std::string::npos) ==
+                            allowContainerCreation,
+                L"Console container creation did not round-trip."))
+        {
+            return 1;
+        }
+    }
+    for (const auto* field :
+        {",\"allowContainerCreation\":true,\"allowContainerCreation\":false",
+            ",\"allowContainerCreation\":\"true\"",
+            ",\"allowContainerCreation\":null"})
+    {
+        std::string invalid(ValidRequest);
+        invalid.insert(invalid.rfind('}'), field);
+        if (!Expect(launch_as::broker::ParseBrokerRequest(invalid, request) ==
+                        launch_as::broker::ParseResult::InvalidRequest,
+                L"Malformed or repeated container creation was accepted."))
+        {
+            return 1;
+        }
+    }
+    for (const auto* other : {ListRequest, ForgetRequest, InteractiveRequest})
+    {
+        std::string invalid(other);
+        invalid.insert(invalid.rfind('}'), ",\"allowContainerCreation\":true");
+        if (!Expect(launch_as::broker::ParseBrokerRequest(invalid, request) ==
+                        launch_as::broker::ParseResult::InvalidRequest,
+                L"A non-console request accepted broker container creation."))
+        {
+            return 1;
+        }
+    }
     if (!Expect(launch_as::broker::ParseBrokerRequest(LegacyConsoleRequest, request) ==
                         launch_as::broker::ParseResult::Success &&
                     !request.console.inheritCursor,

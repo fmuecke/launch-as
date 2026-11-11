@@ -8,6 +8,7 @@
 #include <Sddl.h>
 #include <algorithm>
 #include <string>
+#include <string_view>
 #include <winternl.h>
 
 namespace launch_as
@@ -93,7 +94,7 @@ class DesktopAclMutationLock final
            *GetSidSubAuthority(sid, 0) == SECURITY_LOGON_IDS_RID;
 }
 
-[[nodiscard]] DWORD OpenSessionNamedObjectDirectory(HANDLE& directory)
+[[nodiscard]] DWORD OpenSessionObjectDirectory(std::wstring_view directoryName, HANDLE& directory)
 {
     DWORD sessionId = MAXDWORD;
     if (!ProcessIdToSessionId(GetCurrentProcessId(), &sessionId))
@@ -118,7 +119,8 @@ class DesktopAclMutationLock final
     {
         return GetLastError();
     }
-    const std::wstring path = L"\\Sessions\\" + std::to_wstring(sessionId) + L"\\BaseNamedObjects";
+    const std::wstring path =
+        L"\\Sessions\\" + std::to_wstring(sessionId) + L"\\" + std::wstring(directoryName);
     UNICODE_STRING name {};
     name.Length = static_cast<USHORT>(path.size() * sizeof(wchar_t));
     name.MaximumLength = name.Length;
@@ -305,13 +307,14 @@ InteractiveDesktopAclLease::~InteractiveDesktopAclLease()
     CloseHandles();
 }
 
-DWORD InteractiveDesktopAclLease::Acquire(PSID childLogonSid)
+DWORD InteractiveDesktopAclLease::Acquire(PSID childLogonSid, bool allowContainerCreation)
 {
     if (!IsLogonSid(childLogonSid))
     {
         return ERROR_INVALID_SID;
     }
-    if (windowStationLease_.leased || desktopLease_.leased || namedObjectDirectoryLease_.leased)
+    if (windowStationLease_.leased || desktopLease_.leased || namedObjectDirectoryLease_.leased ||
+        appContainerNamedObjectDirectoryLease_.leased)
     {
         return ERROR_BUSY;
     }
@@ -320,6 +323,7 @@ DWORD InteractiveDesktopAclLease::Acquire(PSID childLogonSid)
     windowStationLease_ = {};
     desktopLease_ = {};
     namedObjectDirectoryLease_ = {};
+    appContainerNamedObjectDirectoryLease_ = {};
     const DWORD sidBytes = GetLengthSid(childLogonSid);
     childLogonSid_.resize(sidBytes);
     if (!CopySid(sidBytes, childLogonSid_.data(), childLogonSid))
@@ -343,12 +347,23 @@ DWORD InteractiveDesktopAclLease::Acquire(PSID childLogonSid)
         return error;
     }
     namedObjectDirectoryLease_.status.openError =
-        OpenSessionNamedObjectDirectory(namedObjectDirectory_);
+        OpenSessionObjectDirectory(L"BaseNamedObjects", namedObjectDirectory_);
     if (namedObjectDirectoryLease_.status.openError != ERROR_SUCCESS)
     {
         const DWORD error = namedObjectDirectoryLease_.status.openError;
         CloseHandles();
         return error;
+    }
+    if (allowContainerCreation)
+    {
+        appContainerNamedObjectDirectoryLease_.status.openError = OpenSessionObjectDirectory(
+            L"AppContainerNamedObjects", appContainerNamedObjectDirectory_);
+        if (appContainerNamedObjectDirectoryLease_.status.openError != ERROR_SUCCESS)
+        {
+            const DWORD error = appContainerNamedObjectDirectoryLease_.status.openError;
+            CloseHandles();
+            return error;
+        }
     }
 
     windowStationLease_.object = windowStation_;
@@ -365,9 +380,28 @@ DWORD InteractiveDesktopAclLease::Acquire(PSID childLogonSid)
     // CREATE_SUBDIRECTORY before resolving both Local\\ and Global\\ names.
     // Keep this non-inheritable: existing objects retain their own access checks.
     namedObjectDirectoryLease_.accessMask = 0x000f;
-
-    for (ObjectLease* object : {&windowStationLease_, &desktopLease_, &namedObjectDirectoryLease_})
+    if (allowContainerCreation)
     {
+        // Creating an AppContainer (lowbox) token sets up the container's
+        // \Sessions\N\AppContainerNamedObjects\<SID> namespace with the caller's token. Measured
+        // minimum: without either right, CreateProcess fails with ERROR_ACCESS_DENIED.
+        namedObjectDirectoryLease_.accessMask |= READ_CONTROL;
+        appContainerNamedObjectDirectoryLease_.object = appContainerNamedObjectDirectory_;
+        appContainerNamedObjectDirectoryLease_.kernelObject = true;
+        appContainerNamedObjectDirectoryLease_.accessMask = 0x000f;
+    }
+
+    for (ObjectLease* object :
+        {&windowStationLease_,
+            &desktopLease_,
+            &namedObjectDirectoryLease_,
+            &appContainerNamedObjectDirectoryLease_})
+    {
+        if (object->object == nullptr)
+        {
+            // Only the optional AppContainer directory lease is left unopened.
+            continue;
+        }
         const DWORD error = Apply(*object);
         if (error != ERROR_SUCCESS)
         {
@@ -454,7 +488,11 @@ DWORD InteractiveDesktopAclLease::Apply(ObjectLease& lease)
 DWORD InteractiveDesktopAclLease::Release()
 {
     DWORD result = ERROR_SUCCESS;
-    for (ObjectLease* object : {&namedObjectDirectoryLease_, &desktopLease_, &windowStationLease_})
+    for (ObjectLease* object :
+        {&appContainerNamedObjectDirectoryLease_,
+            &namedObjectDirectoryLease_,
+            &desktopLease_,
+            &windowStationLease_})
     {
         const DWORD error = Remove(*object);
         if (result == ERROR_SUCCESS && error != ERROR_SUCCESS)
@@ -462,7 +500,8 @@ DWORD InteractiveDesktopAclLease::Release()
             result = error;
         }
     }
-    if (!desktopLease_.leased && !windowStationLease_.leased && !namedObjectDirectoryLease_.leased)
+    if (!desktopLease_.leased && !windowStationLease_.leased &&
+        !namedObjectDirectoryLease_.leased && !appContainerNamedObjectDirectoryLease_.leased)
     {
         CloseHandles();
         childLogonSid_.clear();
@@ -540,6 +579,11 @@ DWORD InteractiveDesktopAclLease::Remove(ObjectLease& lease)
 
 void InteractiveDesktopAclLease::CloseHandles() noexcept
 {
+    if (appContainerNamedObjectDirectory_ != nullptr)
+    {
+        CloseHandle(appContainerNamedObjectDirectory_);
+        appContainerNamedObjectDirectory_ = nullptr;
+    }
     if (namedObjectDirectory_ != nullptr)
     {
         CloseHandle(namedObjectDirectory_);
@@ -558,6 +602,7 @@ void InteractiveDesktopAclLease::CloseHandles() noexcept
     desktopLease_.object = nullptr;
     windowStationLease_.object = nullptr;
     namedObjectDirectoryLease_.object = nullptr;
+    appContainerNamedObjectDirectoryLease_.object = nullptr;
 }
 
 const InteractiveObjectAclLeaseStatus& InteractiveDesktopAclLease::windowStationStatus()
@@ -575,6 +620,12 @@ const InteractiveObjectAclLeaseStatus& InteractiveDesktopAclLease::namedObjectDi
     const noexcept
 {
     return namedObjectDirectoryLease_.status;
+}
+
+const InteractiveObjectAclLeaseStatus& InteractiveDesktopAclLease::
+    appContainerNamedObjectDirectoryStatus() const noexcept
+{
+    return appContainerNamedObjectDirectoryLease_.status;
 }
 
 } // namespace launch_as

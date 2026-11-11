@@ -13,6 +13,11 @@
 namespace launch_as
 {
 
+// Grants sid the window-station and desktop rights container processes need to initialize user32
+// on this process's window station. Run as the managed account, which owns its console window
+// station; failureContext names the failing step.
+[[nodiscard]] DWORD GrantContainerWindowAccess(PSID sid, std::wstring& failureContext);
+
 // Prepared as the managed account at Medium integrity, before starting the confined child.
 // Filesystem preparation belongs to the broker. No firewall configuration is changed.
 class AppContainer final

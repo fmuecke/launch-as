@@ -132,8 +132,8 @@ DWORD CreateInteractiveDesktopLeasePipe(std::wstring_view pipeName, HANDLE& pipe
     return ERROR_SUCCESS;
 }
 
-DWORD CoordinateInteractiveDesktopLease(
-    HANDLE pipe, std::wstring_view expectedNonce, HANDLE launchCompletedEvent)
+DWORD CoordinateInteractiveDesktopLease(HANDLE pipe, std::wstring_view expectedNonce,
+    HANDLE launchCompletedEvent, bool allowContainerCreation)
 {
     if (pipe == nullptr || pipe == INVALID_HANDLE_VALUE || launchCompletedEvent == nullptr ||
         launchCompletedEvent == INVALID_HANDLE_VALUE)
@@ -174,10 +174,11 @@ DWORD CoordinateInteractiveDesktopLease(
         const DWORD modeError = GetLastError();
         return modeError;
     }
-    return ServeInteractiveDesktopLease(pipe, expectedNonce);
+    return ServeInteractiveDesktopLease(pipe, expectedNonce, allowContainerCreation);
 }
 
-DWORD ServeInteractiveDesktopLease(HANDLE connectedPipe, std::wstring_view expectedNonce)
+DWORD ServeInteractiveDesktopLease(
+    HANDLE connectedPipe, std::wstring_view expectedNonce, bool allowContainerCreation)
 {
     if (connectedPipe == nullptr || connectedPipe == INVALID_HANDLE_VALUE)
     {
@@ -207,7 +208,7 @@ DWORD ServeInteractiveDesktopLease(HANDLE connectedPipe, std::wstring_view expec
         return sidError;
     }
     InteractiveDesktopAclLease lease;
-    const DWORD acquireError = lease.Acquire(logonSid);
+    const DWORD acquireError = lease.Acquire(logonSid, allowContainerCreation);
     LocalFree(logonSid);
     const std::string acquireResponse = broker::BuildInteractiveLeaseResponse(
         broker::InteractiveLeaseOperation::Acquire, expectedNonce, acquireError);

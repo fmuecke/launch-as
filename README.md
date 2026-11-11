@@ -133,6 +133,11 @@ The launcher holds a temporary ACL lease for the target's unique logon SID on th
 `WinSta0\Default` objects and session `BaseNamedObjects` directory. It stays running until the
 complete GUI process tree exits and the broker releases that lease.
 
+**Known limitation:** interactive windows use the classic, unthemed style. The Windows Themes
+service only serves processes that hold the caller's logon SID, which the child deliberately lacks.
+At high DPI, Windows draws this classic frame with visible glitches, such as undersized or
+misplaced caption buttons; window contents still scale correctly.
+
 **Security limitation:** Interactive mode shares the caller's UI and named-object namespace.
 The child can create named objects or subdirectories there, potentially squatting on predictable
 names to spoof IPC or deny service to other applications. The directory grant is non-inheritable

@@ -123,8 +123,8 @@ foreach ($requiredText in @(
 if ($logonHelperText -notmatch [regex]::Escape('OpenNamedObjectDirectory("AppContainerNamedObjects")')) {
     throw 'The logon helper must grant the caller AppContainerNamedObjects lease rights.'
 }
-$immutableRevision = '7b4d862ab00465b06028b11ee4981c48c398602a'
-$expectedHash = 'B23495DFF238F65FDD69869BFD58481032BD3F9BA0A7E9D001EDF4444FB4C78C'
+$immutableRevision = '499128a7989340fc6e929b4693c5824002dd0593'
+$expectedHash = 'A4A1813B857E634D071D80155A3296003FB8B6C77280831C86B7AC96852AAF8F'
 if ($runnerText -notmatch [regex]::Escape("/raw/$immutableRevision/WindowsSandboxTest.psm1")) {
     throw 'The acceptance runner must use the pinned immutable Windows Sandbox helper.'
 }

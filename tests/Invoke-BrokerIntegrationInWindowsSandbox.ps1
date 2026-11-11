@@ -18,9 +18,10 @@ $ErrorActionPreference = 'Stop'
 
 $repositoryRoot = Split-Path -Parent $PSScriptRoot
 $runRoot = Join-Path $repositoryRoot 'out\windows-sandbox-integration'
-$windowsSandboxTestModuleUri = 'https://gist.githubusercontent.com/fmuecke/2a53528dba05cd208c2cfbef2c547e2a/raw/7b4d862ab00465b06028b11ee4981c48c398602a/WindowsSandboxTest.psm1'
-$windowsSandboxTestModuleSha256 = 'B23495DFF238F65FDD69869BFD58481032BD3F9BA0A7E9D001EDF4444FB4C78C'
-$windowsSandboxTestModulePath = Join-Path $runRoot 'WindowsSandboxTest-1.0.0.psm1'
+$windowsSandboxTestModuleUri = 'https://gist.githubusercontent.com/fmuecke/2a53528dba05cd208c2cfbef2c547e2a/raw/499128a7989340fc6e929b4693c5824002dd0593/WindowsSandboxTest.psm1'
+$windowsSandboxTestModuleSha256 = 'A4A1813B857E634D071D80155A3296003FB8B6C77280831C86B7AC96852AAF8F'
+# Keyed by hash so a pin change never reuses another revision's cached bytes.
+$windowsSandboxTestModulePath = Join-Path $runRoot "WindowsSandboxTest-$windowsSandboxTestModuleSha256.psm1"
 $windowsSandboxTestDownloadPath = "$windowsSandboxTestModulePath.download"
 
 $null = New-Item -ItemType Directory -Path $runRoot -Force

@@ -28,13 +28,14 @@ if (-not (Test-BrokerServiceInstalled)) {
 .\out\build\Release\launch-as.exe `
     --user LaunchAsUser `
     --restrict-access `
-    --working-directory C:\AgentSandbox\ `
+    --workspace C:\launch-as-workspace\ `
     -- C:\Windows\System32\cmd.exe /d /k
 
 .\out\build\Release\launch-as.exe `
     --mode interactive `
+    --restrict-access `
     --user LaunchAsUser `
-    --working-directory C:\AgentSandbox\ `
+    --workspace C:\launch-as-workspace\ `
     -- 'C:\Program Files\PowerShell\7\pwsh.exe'
 
 #    -- C:\Windows\System32\notepad.exe

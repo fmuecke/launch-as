@@ -15,7 +15,7 @@ namespace launch_as::broker
 // propagates to existing descendants while impersonating the account, on every launch.
 // Root/ancestor reparse points are rejected. ACL changes persist; labels are unchanged.
 [[nodiscard]] DWORD PrepareBrokerAppContainerScope(HANDLE token,
-    const std::wstring& profileDirectory, const std::wstring& workingDirectory,
+    const std::wstring& profileDirectory, const std::wstring& workspaceDirectory,
     const AppContainerOptions& options, std::wstring& context);
 
 #ifdef LAUNCH_AS_TESTING

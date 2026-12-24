@@ -4,6 +4,8 @@
 
 #include "FileSystemAccess.h"
 
+#include <filesystem>
+#include <utility>
 #include <winternl.h>
 namespace launch_as
 {
@@ -82,6 +84,72 @@ DWORD OpenPinnedRelative(HANDLE parent, std::wstring_view name, DWORD access, Un
     return ERROR_SUCCESS;
 }
 } // namespace
+
+DWORD OpenPlainDirectoryPath(
+    std::wstring_view directory, DWORD access, std::vector<UniqueHandle>& components)
+{
+    const auto path = std::filesystem::path(directory).lexically_normal();
+    const auto root = path.root_path();
+    if (!path.is_absolute() || path.native().starts_with(L"\\\\") ||
+        path.native().find(L':', 2) != std::wstring::npos ||
+        GetDriveTypeW(root.c_str()) == DRIVE_REMOTE)
+    {
+        return ERROR_BAD_PATHNAME;
+    }
+
+    UniqueHandle parent(CreateFileW(root.c_str(),
+        access,
+        FILE_SHARE_READ | FILE_SHARE_WRITE,
+        nullptr,
+        OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+        nullptr));
+    if (!parent)
+    {
+        return GetLastError();
+    }
+    const auto checkDirectory = [](HANDLE object) -> DWORD
+    {
+        FILE_ATTRIBUTE_TAG_INFO attributes {};
+        if (!GetFileInformationByHandleEx(
+                object, FileAttributeTagInfo, &attributes, sizeof(attributes)))
+        {
+            return GetLastError();
+        }
+        if ((attributes.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0)
+        {
+            return ERROR_BAD_PATHNAME;
+        }
+        return (attributes.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0 ? ERROR_SUCCESS
+                                                                           : ERROR_DIRECTORY;
+    };
+    DWORD error = checkDirectory(parent.get());
+    if (error != ERROR_SUCCESS)
+    {
+        return error;
+    }
+    components.push_back(std::move(parent));
+    for (const auto& component : path.relative_path())
+    {
+        if (component.empty()) // Trailing separator.
+        {
+            continue;
+        }
+        UniqueHandle child;
+        error = OpenRelativeFile(components.back().get(), component.native(), access, child);
+        if (error != ERROR_SUCCESS)
+        {
+            return error;
+        }
+        error = checkDirectory(child.get());
+        if (error != ERROR_SUCCESS)
+        {
+            return error;
+        }
+        components.push_back(std::move(child));
+    }
+    return ERROR_SUCCESS;
+}
 
 DWORD OpenRelativeFile(HANDLE parent, std::wstring_view name, DWORD access, UniqueHandle& object)
 {

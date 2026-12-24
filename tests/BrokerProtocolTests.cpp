@@ -584,6 +584,20 @@ int wmain()
     {
         return 1;
     }
+    constexpr std::wstring_view workspaceDetail = L"Folder 'C:\\my workspace' grants DELETE.";
+    constexpr std::wstring_view requestId = L"123e4567-e89b-12d3-a456-426614174000";
+    const auto workspaceError = launch_as::broker::BuildErrorResponse(
+        requestId, "workspace_acl", ERROR_INVALID_ACL, workspaceDetail);
+    std::wstring reason;
+    if (!Expect(launch_as::broker::ParseErrorResponse(workspaceError, requestId, parsedError) &&
+                    parsedError == ERROR_INVALID_ACL &&
+                    launch_as::broker::ParseErrorResponse(
+                        workspaceError, requestId, parsedError, &reason) &&
+                    reason == std::wstring(L"workspace_acl:") + std::wstring(workspaceDetail),
+            L"Workspace ACL diagnostics did not preserve the error and folder."))
+    {
+        return 1;
+    }
     std::string invalidThenValidVersion = response;
     invalidThenValidVersion.replace(
         invalidThenValidVersion.find("\"version\":1"), 11, "\"version\":2,\"version\":1");

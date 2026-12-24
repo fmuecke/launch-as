@@ -6,8 +6,12 @@
 #include "Win32Support.h"
 
 #include <string_view>
+#include <vector>
 namespace launch_as
 {
+// Open a local directory one component at a time, retaining the checked objects.
+[[nodiscard]] DWORD OpenPlainDirectoryPath(
+    std::wstring_view path, DWORD access, std::vector<UniqueHandle>& components);
 // Open one component relative to a pinned parent; never follow a reparse point.
 [[nodiscard]] DWORD OpenRelativeFile(
     HANDLE parent, std::wstring_view name, DWORD access, UniqueHandle& object);

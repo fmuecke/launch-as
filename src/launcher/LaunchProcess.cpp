@@ -20,6 +20,28 @@
 
 namespace launch_as
 {
+namespace
+{
+bool PrintWorkspaceRejection(DWORD error, std::wstring_view workspace, const Options& options)
+{
+    if (error == ERROR_INVALID_ACL)
+    {
+        // The control client prints the broker's ACL diagnostic.
+        return true;
+    }
+    if (!options.restrictAccess && !options.appContainer.enabled)
+    {
+        return false;
+    }
+    if (error == ERROR_BAD_PATHNAME)
+    {
+        std::wcerr << L"Workspace '" << workspace
+                   << L"' must be a plain local path outside the managed account's profile.\n";
+        return true;
+    }
+    return false;
+}
+} // namespace
 std::optional<AccountIdentity> ResolveLocalAccount(const std::wstring& username)
 {
     const std::wstring qualifiedUsername = L".\\" + username;
@@ -94,14 +116,14 @@ bool ValidateRunPaths(const Options& options)
                    << options.executablePath.c_str() << L"\n";
         return false;
     }
-    if (!options.workingDirectory.empty())
+    if (!options.workspace.empty())
     {
         error.clear();
-        if (!options.workingDirectory.is_absolute() ||
-            !std::filesystem::is_directory(options.workingDirectory, error))
+        if (!options.workspace.is_absolute() ||
+            !std::filesystem::is_directory(options.workspace, error))
         {
-            std::wcerr << L"Working directory is not an existing absolute directory: "
-                       << options.workingDirectory.c_str() << L"\n";
+            std::wcerr << L"Workspace must be an existing absolute directory: "
+                       << options.workspace.c_str() << L"\n";
             return false;
         }
     }
@@ -121,12 +143,12 @@ ExitCode RunBrokerConsole(const AccountIdentity& account, const Options& options
     }
 
     std::error_code currentDirectoryError;
-    const std::filesystem::path workingDirectory =
-        options.workingDirectory.empty() ? std::filesystem::current_path(currentDirectoryError)
-                                         : options.workingDirectory;
+    const std::filesystem::path workspace =
+        options.workspace.empty() ? std::filesystem::current_path(currentDirectoryError)
+                                  : options.workspace;
     if (currentDirectoryError)
     {
-        std::wcerr << L"Could not resolve the current working directory: "
+        std::wcerr << L"Could not use the caller's current directory as the workspace: "
                    << currentDirectoryError.message().c_str() << L"\n";
         return ExitFailure;
     }
@@ -140,7 +162,7 @@ ExitCode RunBrokerConsole(const AccountIdentity& account, const Options& options
     DWORD processId = 0;
     const DWORD launchError = LaunchBrokerConsole(account.username,
         arguments,
-        workingDirectory.native(),
+        workspace.native(),
         pipeNames,
         terminalBridge.supportsCursorInheritance(),
         connection,
@@ -152,6 +174,10 @@ ExitCode RunBrokerConsole(const AccountIdentity& account, const Options& options
         options.allowContainerCreation);
     if (launchError != ERROR_SUCCESS)
     {
+        if (PrintWorkspaceRejection(launchError, workspace.native(), options))
+        {
+            return ExitFailure;
+        }
         if (launchError == ERROR_PIPE_BUSY)
         {
             std::wcerr << L"The broker control pipe stayed busy while connecting.\n";
@@ -218,12 +244,12 @@ ExitCode RunBrokerConsole(const AccountIdentity& account, const Options& options
 ExitCode RunBrokerInteractive(const AccountIdentity& account, const Options& options)
 {
     std::error_code currentDirectoryError;
-    const std::filesystem::path workingDirectory =
-        options.workingDirectory.empty() ? std::filesystem::current_path(currentDirectoryError)
-                                         : options.workingDirectory;
+    const std::filesystem::path workspace =
+        options.workspace.empty() ? std::filesystem::current_path(currentDirectoryError)
+                                  : options.workspace;
     if (currentDirectoryError)
     {
-        std::wcerr << L"Could not resolve the current working directory: "
+        std::wcerr << L"Could not use the caller's current directory as the workspace: "
                    << currentDirectoryError.message().c_str() << L"\n";
         return ExitFailure;
     }
@@ -275,7 +301,7 @@ ExitCode RunBrokerInteractive(const AccountIdentity& account, const Options& opt
         {
             launchError = LaunchBrokerInteractive(account.username,
                 arguments,
-                workingDirectory.native(),
+                workspace.native(),
                 pipeName,
                 nonce,
                 connection,
@@ -297,6 +323,10 @@ ExitCode RunBrokerInteractive(const AccountIdentity& account, const Options& opt
 
     if (launchError != ERROR_SUCCESS)
     {
+        if (PrintWorkspaceRejection(launchError, workspace.native(), options))
+        {
+            return ExitFailure;
+        }
         if (launchError == ERROR_PIPE_BUSY)
         {
             std::wcerr << L"The broker control pipe stayed busy while connecting.\n";

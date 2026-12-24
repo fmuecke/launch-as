@@ -9,7 +9,6 @@
 #include <Aclapi.h>
 #include <algorithm>
 #include <array>
-#include <filesystem>
 #include <mutex>
 #include <shlobj.h>
 #include <winternl.h>
@@ -68,11 +67,11 @@ DWORD OpenVolumeRoot(const std::wstring& path, UniqueHandle& object, DWORD& flag
     return ERROR_SUCCESS;
 }
 
-DWORD CanonicalName(HANDLE object, std::wstring& name)
+DWORD CanonicalName(HANDLE object, std::wstring& name, DWORD flags = VOLUME_NAME_GUID)
 {
     std::vector<wchar_t> buffer(32'768);
-    const DWORD length = GetFinalPathNameByHandleW(
-        object, buffer.data(), static_cast<DWORD>(buffer.size()), VOLUME_NAME_GUID);
+    const DWORD length =
+        GetFinalPathNameByHandleW(object, buffer.data(), static_cast<DWORD>(buffer.size()), flags);
     if (length == 0)
     {
         return GetLastError();
@@ -89,56 +88,27 @@ DWORD CanonicalName(HANDLE object, std::wstring& name)
     return ERROR_SUCCESS;
 }
 
-DWORD CanonicalDirectory(std::wstring_view directory, std::wstring& name)
+DWORD CanonicalDirectory(
+    std::wstring_view directory, std::wstring& name, std::vector<UniqueHandle>* pins = nullptr)
 {
-    auto path = std::filesystem::path(directory).lexically_normal();
-    if (path.filename().empty())
+    const DWORD access =
+        pins ? READ_CONTROL | FILE_READ_ATTRIBUTES | FILE_LIST_DIRECTORY : FILE_READ_ATTRIBUTES;
+    std::vector<UniqueHandle> components;
+    DWORD error = OpenPlainDirectoryPath(directory, access, components);
+    if (error != ERROR_SUCCESS)
     {
-        path = path.parent_path();
+        return error;
     }
-    if (!path.is_absolute() || path == path.root_path() || path.native().starts_with(L"\\\\") ||
-        path.native().find(L':', 2) != std::wstring::npos)
+    if (components.size() == 1)
     {
         return ERROR_BAD_PATHNAME;
     }
-    UniqueHandle parent(CreateFileW(path.root_path().c_str(),
-        FILE_READ_ATTRIBUTES,
-        FILE_SHARE_READ | FILE_SHARE_WRITE,
-        nullptr,
-        OPEN_EXISTING,
-        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
-        nullptr));
-    if (!parent)
+    error = CanonicalName(components.back().get(), name);
+    if (error == ERROR_SUCCESS && pins)
     {
-        return GetLastError();
+        *pins = std::move(components);
     }
-    // Validate every component, so a caller cannot exempt a junction's unexpected target.
-    for (const auto& component : path.relative_path())
-    {
-        UniqueHandle child;
-        const DWORD error =
-            OpenRelativeFile(parent.get(), component.native(), FILE_READ_ATTRIBUTES, child);
-        if (error != ERROR_SUCCESS)
-        {
-            return error;
-        }
-        FILE_ATTRIBUTE_TAG_INFO attributes {};
-        if (!GetFileInformationByHandleEx(
-                child.get(), FileAttributeTagInfo, &attributes, sizeof(attributes)))
-        {
-            return GetLastError();
-        }
-        if ((attributes.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0)
-        {
-            return ERROR_ACCESS_DENIED;
-        }
-        if ((attributes.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0)
-        {
-            return ERROR_DIRECTORY;
-        }
-        parent = std::move(child);
-    }
-    return CanonicalName(parent.get(), name);
+    return error;
 }
 
 bool IsAccessAce(const void* raw, PSID sid, DWORD mask, bool grant = false)
@@ -394,7 +364,7 @@ DWORD BrokerReadScope::Visit(
         {
             return error;
         }
-        // A new working directory can contain folders denied by an earlier launch.
+        // A new workspace can contain folders denied by an earlier launch.
         // Remove those lease-owned denies too, without walking any filesystem children.
         for (auto child = entries_.lower_bound(std::wstring(path) + L"\\");
             child != entries_.end() && Within(child->first, path);)
@@ -502,12 +472,141 @@ DWORD BrokerReadScope::Visit(
     }
 }
 
+DWORD BrokerReadScope::ValidateWorkspace(HANDLE token, const std::vector<UniqueHandle>& pins)
+{
+    HANDLE raw = nullptr;
+    if (!DuplicateToken(token, SecurityIdentification, &raw))
+    {
+        return GetLastError();
+    }
+    const UniqueHandle account(raw);
+    std::array<BYTE, SECURITY_MAX_SID_SIZE> ownerRights {};
+    DWORD sidBytes = static_cast<DWORD>(ownerRights.size());
+    if (!CreateWellKnownSid(WinCreatorOwnerRightsSid, nullptr, ownerRights.data(), &sidBytes))
+    {
+        return GetLastError();
+    }
+    GENERIC_MAPPING mapping {
+        FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_GENERIC_EXECUTE, FILE_ALL_ACCESS
+    };
+    for (size_t index = 0; index < pins.size(); ++index)
+    {
+        const HANDLE object = pins[index].get();
+        DWORD error = CanonicalName(object, failurePath_);
+        if (error != ERROR_SUCCESS)
+        {
+            return error;
+        }
+        if (index == 0 && failurePath_.find(L'\\', 4) != std::wstring::npos)
+        {
+            // A substituted drive can skip ancestors that also need validation.
+            return ERROR_BAD_PATHNAME;
+        }
+        LocalAllocation<PSECURITY_DESCRIPTOR> descriptor;
+        PACL dacl = nullptr;
+        error = GetSecurityInfo(object,
+            SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+            nullptr,
+            nullptr,
+            &dacl,
+            nullptr,
+            descriptor.address());
+        if (error != ERROR_SUCCESS)
+        {
+            failurePath_ += L" (cannot read directory ACL)";
+            return error;
+        }
+
+        // Check the permanent grants even if an existing launch temporarily denies them.
+        const auto lease = entries_.find(failurePath_);
+        if (dacl && lease != entries_.end())
+        {
+            const auto& entry = lease->second;
+            for (DWORD next = dacl->AceCount; next > 0; --next)
+            {
+                void* ace = nullptr;
+                if (!GetAce(dacl, next - 1, &ace))
+                {
+                    return GetLastError();
+                }
+                if (((entry.addedMask && IsAccessAce(ace, userSid_.data(), entry.addedMask)) ||
+                        (entry.addedOwnerDeny &&
+                            IsAccessAce(ace, ownerRights.data(), WRITE_DAC))) &&
+                    !DeleteAce(dacl, next - 1))
+                {
+                    return GetLastError();
+                }
+            }
+        }
+        PRIVILEGE_SET privileges {};
+        DWORD size = sizeof(privileges);
+        DWORD granted = 0;
+        BOOL allowed = FALSE;
+        if (!AccessCheck(descriptor.get(),
+                account.get(),
+                MAXIMUM_ALLOWED,
+                &mapping,
+                &privileges,
+                &size,
+                &granted,
+                &allowed))
+        {
+            error = GetLastError();
+            failurePath_ += L" (cannot check directory ACL)";
+            return error;
+        }
+        if (!allowed)
+        {
+            continue;
+        }
+        std::wstring_view right;
+        if (granted & WRITE_DAC)
+        {
+            right = L"WRITE_DAC";
+        }
+        else if (granted & WRITE_OWNER)
+        {
+            right = L"WRITE_OWNER";
+        }
+        else if (index != 0 && (granted & DELETE))
+        {
+            right = L"DELETE";
+        }
+        else if (index + 1 < pins.size() && (granted & FILE_DELETE_CHILD))
+        {
+            right = L"FILE_DELETE_CHILD";
+        }
+        else
+        {
+            continue;
+        }
+        std::wstring displayPath = failurePath_;
+        if (CanonicalName(object, displayPath, VOLUME_NAME_DOS) == ERROR_SUCCESS &&
+            displayPath.starts_with(L"\\\\?\\"))
+        {
+            displayPath.erase(0, 4);
+        }
+        if (displayPath.size() == 2 && displayPath[1] == L':')
+        {
+            displayPath += L'\\';
+        }
+        workspaceAclError_ = L"Folder '" + displayPath + L"' grants ";
+        workspaceAclError_ += right;
+        failurePath_ += L" (directory grants ";
+        failurePath_ += right;
+        failurePath_ += L')';
+        return ERROR_INVALID_ACL;
+    }
+    return ERROR_SUCCESS;
+}
+
 DWORD BrokerReadScope::EnsureRoots(HANDLE token, std::span<const std::wstring> volumes,
     std::span<const std::wstring> readable, std::wstring_view profile, std::wstring_view work,
-    DWORD maximumObjects, DWORD timeoutMilliseconds)
+    DWORD maximumObjects, DWORD timeoutMilliseconds, bool validateWorkspace)
 {
     std::lock_guard lock(readScopeMutex);
-    failurePath_.clear();
+    ClearFailurePath();
     std::vector<BYTE> user;
     DWORD error = QueryTokenInformation(token, TokenUser, user);
     if (error != ERROR_SUCCESS)
@@ -537,17 +636,35 @@ DWORD BrokerReadScope::EnsureRoots(HANDLE token, std::span<const std::wstring> v
         }
         allowed.push_back(std::move(canonical));
     }
-    for (const auto root : {profile, work})
+    std::wstring profilePath, workspacePath;
+    failurePath_ = profile;
+    error = CanonicalDirectory(profile, profilePath);
+    if (error != ERROR_SUCCESS)
     {
-        failurePath_ = root;
-        std::wstring canonical;
-        error = CanonicalDirectory(root, canonical);
+        return error;
+    }
+    std::vector<UniqueHandle> pins;
+    failurePath_ = work;
+    error = CanonicalDirectory(work, workspacePath, validateWorkspace ? &pins : nullptr);
+    if (error != ERROR_SUCCESS)
+    {
+        return error;
+    }
+    if (validateWorkspace)
+    {
+        if (Within(workspacePath, profilePath))
+        {
+            failurePath_ += L" (workspace is inside the managed account profile)";
+            return ERROR_BAD_PATHNAME;
+        }
+        error = ValidateWorkspace(token, pins);
         if (error != ERROR_SUCCESS)
         {
             return error;
         }
-        allowed.push_back(std::move(canonical));
     }
+    allowed.push_back(std::move(profilePath));
+    allowed.push_back(std::move(workspacePath));
     std::ranges::sort(allowed);
     // Keep only the broadest roots. Repeated launches beneath the profile or an existing
     // working tree do not need an ever-growing list of redundant descendants.
@@ -772,7 +889,7 @@ DWORD BrokerReadScope::EnsureForTesting(HANDLE token, std::span<const std::wstri
     DWORD maximumObjects, DWORD timeoutMilliseconds)
 {
     return EnsureRoots(
-        token, volumes, readable, profile, work, maximumObjects, timeoutMilliseconds);
+        token, volumes, readable, profile, work, maximumObjects, timeoutMilliseconds, false);
 }
 DWORD BrokerReadScope::EnsureNamespaceForTesting(std::span<const std::wstring> directories)
 {

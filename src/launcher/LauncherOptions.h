@@ -25,7 +25,7 @@ enum class SessionMode
 struct Options
 {
     std::wstring username;
-    std::filesystem::path workingDirectory;
+    std::filesystem::path workspace;
     std::filesystem::path executablePath;
     std::vector<std::wstring> processArguments;
     SessionMode sessionMode = SessionMode::Console;

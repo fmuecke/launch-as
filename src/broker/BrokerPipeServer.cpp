@@ -340,8 +340,11 @@ void ServeControlPipeRequest(HANDLE pipe, HANDLE stopEvent,
             else
             {
                 response = BuildErrorResponse(request.requestId,
-                    launchError == ERROR_BUSY ? "session_limit_reached" : "launch_failed",
-                    launchError == ERROR_SUCCESS ? ERROR_INVALID_DATA : launchError);
+                    !session.workspaceAclError.empty() ? "workspace_acl"
+                    : launchError == ERROR_BUSY        ? "session_limit_reached"
+                                                       : "launch_failed",
+                    launchError == ERROR_SUCCESS ? ERROR_INVALID_DATA : launchError,
+                    session.workspaceAclError);
             }
         }
     }

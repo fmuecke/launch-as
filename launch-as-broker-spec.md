@@ -326,7 +326,9 @@ dispatches the request as an interactive launch. A missing or unknown mode is al
   "win32Error": 0 }
 ```
 
-Responses never contain secrets or internal detail beyond a stable reason code + Win32 error.
+Error responses contain a stable reason code and a Win32 error. For a workspace ACL rejection,
+`reasonCode` may contain `workspace_acl:` followed by the user-facing folder and permission.
+The Win32 error remains `ERROR_INVALID_ACL`.
 
 ---
 
@@ -612,12 +614,12 @@ This section is the current contract. It preserves the applicable behavior of th
 pre-broker launcher design; Credential Manager, `register`, `--credential-mode`, direct
 `CreateProcessWithLogonW`, and `--terminal` are not broker interfaces.
 
-- `launch-as.exe [run] --user <managed-local-user> [--working-directory <directory>] --
+- `launch-as.exe [run] --user <managed-local-user> [--workspace <directory>] --
   <absolute-executable> [arguments...]` is the console-launch CLI. `run` is optional. The
   client requires an existing absolute executable and, when supplied, an existing absolute
-  working directory; otherwise it uses its current directory. It intentionally exposes no mode
-  option until more than one client-visible mode is implemented; it sends `mode:"console"` to the
-  broker.
+  workspace. The workspace becomes the child's initial current directory and defaults to the
+  client's current directory. `--working-directory` remains a CLI alias. Both options populate
+  the broker's `workingDirectory` request field.
 - The client starts the demand-start `launch-as-broker` service and connects to its local,
   message-mode control pipe. The pipe rejects remote clients. Its DACL admits the authorised
   caller, but the service also impersonates the pipe client, captures its SID/session/integrity,

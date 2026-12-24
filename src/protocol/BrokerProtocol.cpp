@@ -431,7 +431,7 @@ template <typename ParseAdditionalField>
 [[nodiscard]] bool ParseResponse(std::string_view response, std::wstring_view requestId,
     std::wstring_view expectedStatus, std::wstring_view expectedReason,
     std::optional<DWORD> expectedWin32Error, DWORD* parsedWin32Error,
-    ParseAdditionalField&& parseAdditionalField)
+    ParseAdditionalField&& parseAdditionalField, std::wstring* parsedReason = nullptr)
 {
     JsonReader reader(response);
     bool version = false;
@@ -458,8 +458,16 @@ template <typename ParseAdditionalField>
             }
             if (name == L"reasonCode")
             {
-                return FirstSeen(reason) && reader.String(text) &&
-                       (expectedReason.empty() ? !text.empty() : text == expectedReason);
+                if (!FirstSeen(reason) || !reader.String(text) || text.empty() ||
+                    (!expectedReason.empty() && text != expectedReason))
+                {
+                    return false;
+                }
+                if (parsedReason != nullptr)
+                {
+                    *parsedReason = std::move(text);
+                }
+                return true;
             }
             if (name == L"win32Error")
             {
@@ -1103,14 +1111,24 @@ bool ParseInteractiveLeaseResponse(std::string_view response,
     return true;
 }
 
-std::string BuildErrorResponse(
-    std::wstring_view requestId, std::string_view reasonCode, DWORD win32Error)
+std::string BuildErrorResponse(std::wstring_view requestId, std::string_view reasonCode,
+    DWORD win32Error, std::wstring_view detail)
 {
     std::string response = "{\"version\":1,\"requestId\":";
     AppendJsonString(response, requestId);
-    response += ",\"status\":\"error\",\"reasonCode\":\"";
-    response.append(reasonCode);
-    response += "\",\"win32Error\":" + std::to_string(win32Error) + "}";
+    response += ",\"status\":\"error\",\"reasonCode\":";
+    std::wstring reason(reasonCode.begin(), reasonCode.end());
+    if (!detail.empty())
+    {
+        reason += L':';
+        reason += detail;
+    }
+    AppendJsonString(response, reason);
+    response += ",\"win32Error\":" + std::to_string(win32Error) + "}";
+    if (!detail.empty() && response.size() > MaximumMessageBytes)
+    {
+        return BuildErrorResponse(requestId, reasonCode, win32Error);
+    }
     return response;
 }
 
@@ -1165,18 +1183,25 @@ bool ParseListResponse(
     return true;
 }
 
-bool ParseErrorResponse(std::string_view response, std::wstring_view requestId, DWORD& win32Error)
+bool ParseErrorResponse(std::string_view response, std::wstring_view requestId, DWORD& win32Error,
+    std::wstring* reasonCode)
 {
     win32Error = ERROR_INVALID_DATA;
-    if (!ParseResponse(response,
+    if (!ParseResponse(
+            response,
             requestId,
             L"error",
             {},
             std::nullopt,
             &win32Error,
-            [](std::wstring_view, JsonReader&) { return false; }))
+            [](std::wstring_view, JsonReader&) { return false; },
+            reasonCode))
     {
         win32Error = ERROR_INVALID_DATA;
+        if (reasonCode != nullptr)
+        {
+            reasonCode->clear();
+        }
         return false;
     }
     return true;

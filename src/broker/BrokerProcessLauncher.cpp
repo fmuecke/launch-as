@@ -8,6 +8,7 @@
 #include "BrokerLogonToken.h"
 #include "BrokerReadScope.h"
 #include "BrokerWriteScope.h"
+#include "FileSystemAccess.h"
 #include "InteractiveDesktopLeaseClient.h"
 #include "PseudoConsoleHostReport.h"
 #include "Utf8.h"
@@ -781,8 +782,8 @@ DWORD CreateBrokerJob(BrokerChildProcess& child)
     return ERROR_SUCCESS;
 }
 
-DWORD ResolveBrokerWorkingDirectory(
-    std::wstring_view workingDirectory, std::wstring& resolvedDirectory)
+DWORD ResolveBrokerWorkingDirectory(std::wstring_view workingDirectory,
+    std::wstring& resolvedDirectory, std::vector<UniqueHandle>* checkedPath)
 {
     resolvedDirectory.clear();
     if (workingDirectory.empty())
@@ -800,22 +801,66 @@ DWORD ResolveBrokerWorkingDirectory(
         return ERROR_BAD_PATHNAME;
     }
 
+    std::filesystem::path canonicalDirectory;
+    std::vector<UniqueHandle> components;
     std::error_code directoryError;
-    const std::filesystem::path canonicalDirectory =
-        std::filesystem::canonical(requestedDirectory, directoryError);
-    if (directoryError)
+    if (checkedPath != nullptr)
     {
-        return static_cast<DWORD>(directoryError.value());
+        const DWORD error = OpenPlainDirectoryPath(
+            workingDirectory, FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES, components);
+        if (error != ERROR_SUCCESS)
+        {
+            return error;
+        }
+        std::wstring name(32'768, L'\0');
+        const DWORD length = GetFinalPathNameByHandleW(
+            components.back().get(), name.data(), static_cast<DWORD>(name.size()), VOLUME_NAME_DOS);
+        if (length == 0)
+        {
+            return GetLastError();
+        }
+        if (length >= name.size())
+        {
+            return ERROR_FILENAME_EXCED_RANGE;
+        }
+        name.resize(length);
+        constexpr std::wstring_view devicePrefix = L"\\\\?\\";
+        if (!name.starts_with(devicePrefix))
+        {
+            return ERROR_BAD_PATHNAME;
+        }
+        canonicalDirectory = name.substr(devicePrefix.size());
+        // The child's current directory is a Win32 path. Trailing dots or spaces could
+        // make Win32 resolve a different name from the one opened by handle.
+        if (std::ranges::any_of(canonicalDirectory.relative_path(),
+                [](const auto& component)
+                {
+                    return component.native().ends_with(L'.') || component.native().ends_with(L' ');
+                }))
+        {
+            return ERROR_BAD_PATHNAME;
+        }
+    }
+    else
+    {
+        canonicalDirectory = std::filesystem::canonical(requestedDirectory, directoryError);
+        if (directoryError)
+        {
+            return static_cast<DWORD>(directoryError.value());
+        }
     }
     if (!canonicalDirectory.is_absolute() || HasNetworkOrDevicePrefix(canonicalDirectory.native()))
     {
         return ERROR_BAD_PATHNAME;
     }
-    if (!std::filesystem::is_directory(canonicalDirectory, directoryError))
+    if (checkedPath != nullptr)
+    {
+        *checkedPath = std::move(components);
+    }
+    else if (!std::filesystem::is_directory(canonicalDirectory, directoryError))
     {
         return directoryError ? static_cast<DWORD>(directoryError.value()) : ERROR_DIRECTORY;
     }
-
     resolvedDirectory = canonicalDirectory.native();
     return ERROR_SUCCESS;
 }
@@ -949,7 +994,11 @@ DWORD LaunchBrokerConsoleHost(HANDLE token, std::wstring_view accountName,
         return ERROR_INVALID_PARAMETER;
     }
     std::wstring directory;
-    const DWORD workingDirectoryError = ResolveBrokerWorkingDirectory(workingDirectory, directory);
+    // Keep the checked components open through scope preparation and process creation.
+    std::vector<UniqueHandle> workspacePath;
+    const DWORD workingDirectoryError = ResolveBrokerWorkingDirectory(workingDirectory,
+        directory,
+        readScope != nullptr || appContainer.enabled ? &workspacePath : nullptr);
     if (workingDirectoryError != ERROR_SUCCESS)
     {
         return workingDirectoryError;
@@ -1066,7 +1115,9 @@ DWORD LaunchBrokerInteractiveProcess(HANDLE token, std::wstring_view accountName
         return ERROR_INVALID_PARAMETER;
     }
     std::wstring directory;
-    const DWORD workingDirectoryError = ResolveBrokerWorkingDirectory(workingDirectory, directory);
+    std::vector<UniqueHandle> workspacePath;
+    const DWORD workingDirectoryError = ResolveBrokerWorkingDirectory(
+        workingDirectory, directory, readScope != nullptr ? &workspacePath : nullptr);
     if (workingDirectoryError != ERROR_SUCCESS)
     {
         return workingDirectoryError;

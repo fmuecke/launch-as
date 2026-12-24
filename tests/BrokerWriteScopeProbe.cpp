@@ -261,6 +261,16 @@ int wmain(int count, wchar_t** arguments)
         {
             return 1;
         }
+        const auto work = std::filesystem::path(arguments[1]);
+        const auto renamed = work / L"renamed.txt";
+        const auto subdirectory = work / L"new-directory";
+        if (!MoveFileW((work / L"new.txt").c_str(), renamed.c_str()) ||
+            !DeleteFileW(renamed.c_str()) || !CreateDirectoryW(subdirectory.c_str(), nullptr) ||
+            !RemoveDirectoryW(subdirectory.c_str()))
+        {
+            std::wcerr << L"Workspace contents could not be renamed or deleted.\n";
+            return 1;
+        }
         UniqueHandle readAlias(CreateFileW(
             (std::filesystem::path(arguments[1]) / L"junction" / L"outside.txt").c_str(),
             GENERIC_READ,

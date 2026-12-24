@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- Added: `--workspace` sets the child's initial current directory. `--working-directory` remains an alias.
+- Security: `--restrict-access` rejects workspace paths the managed account can replace by
+  renaming or deleting directories, and reports the unsafe permissions.
 - Added: `--allow-container-creation` for console and interactive launches. It lets the child start AppContainer-based sandboxes, such as wxc-exec process containers, including targets that load `user32`, such as PowerShell.
   - Console: the console host grants `S-1-15-2-2` (all restricted application packages) access to the launch's hidden session-0 window station and desktop. Without it, container processes fail with `STATUS_DLL_INIT_FAILED (0xC0000142)`. The broker request carries a new console-only `allowContainerCreation` field.
   - Interactive: the lease also grants `READ_CONTROL` on the caller session's `BaseNamedObjects` directory and query, traverse, create object and create subdirectory on `AppContainerNamedObjects`. Without these grants, creating the container fails with `ERROR_ACCESS_DENIED`.

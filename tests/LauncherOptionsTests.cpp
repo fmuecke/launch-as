@@ -26,6 +26,24 @@ template <std::size_t Size>
 
 int wmain()
 {
+    for (const auto* flag : {L"--workspace", L"--working-directory"})
+    {
+        const auto location = Parse(std::array {
+            L"launch-as.exe",
+            L"--user",
+            L"LaunchAsUser",
+            flag,
+            L"C:\\dev\\my project",
+            L"--",
+            L"C:\\Windows\\System32\\cmd.exe"
+        });
+        if (!Expect(location && location->workspace == L"C:\\dev\\my project",
+                L"The workspace option did not preserve the path."))
+        {
+            return 1;
+        }
+    }
+
     const auto container = Parse(std::array {
         L"launch-as.exe",
         L"--user",

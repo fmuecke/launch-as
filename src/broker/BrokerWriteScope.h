@@ -16,11 +16,11 @@ namespace launch_as::broker
 // Labels persist. Reparse points and multiply-linked files are not relabelled.
 // Depth/object limits return ERROR_NOT_ENOUGH_QUOTA; the shared deadline returns ERROR_TIMEOUT.
 [[nodiscard]] DWORD PrepareBrokerWriteScope(
-    HANDLE token, std::wstring_view profileDirectory, std::wstring_view workingDirectory);
+    HANDLE token, std::wstring_view profileDirectory, std::wstring_view workspace);
 
 #ifdef LAUNCH_AS_TESTING
 [[nodiscard]] DWORD PrepareBrokerWriteScopeWithLimitsForTesting(HANDLE token,
-    std::wstring_view profileDirectory, std::wstring_view workingDirectory, DWORD maximumObjects,
+    std::wstring_view profileDirectory, std::wstring_view workspace, DWORD maximumObjects,
     DWORD timeoutMilliseconds);
 void SetBrokerWriteScopeObserverForTesting(void (*observer)(HANDLE, bool labelled)) noexcept;
 void SetBrokerWriteScopeChildObserverForTesting(

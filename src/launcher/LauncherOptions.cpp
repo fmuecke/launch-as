@@ -21,7 +21,7 @@ void PrintUsage()
     std::wcerr << LR"usage(Usage:
   launch-as.exe [run] --user <launch-as-user>
                       [--mode console|interactive]
-                      [--working-directory <directory>]
+                      [--workspace <directory>]
                       [--restrict-access] [--low-integrity] [--log]
                       [--allow-container-creation]
                       [--appcontainer-experimental [--appcontainer-capability <name-or-SID>]...]
@@ -31,13 +31,16 @@ void PrintUsage()
   interactive mode, through launch-as-broker. Create or take over the account first with the
   elevated launch-as-admin command. The client never accepts or stores passwords.
 
+  The workspace becomes the child process's initial current directory. By default, the
+  launcher uses its own current directory.
+
   --restrict-access uses a write-restricted token and temporarily denies other local folders.
-  Read access remains available to Windows, Program Files, the profile, and working directory.
+  Read access remains available to Windows, Program Files, the profile, and the workspace.
   Account ACLs are checked on each launch and restored when its last session closes.
   Individual file DACLs stay unchanged; file-ID opens and loose ancestor files are unrestricted.
 
   --low-integrity lowers token integrity and persistently labels the target user's profile
-  and working directory Low, where account permissions allow.
+  and workspace Low, where account permissions allow.
 
   --log appends launch steps and folder deny/exclusion decisions to
   %LOCALAPPDATA%\launch-as\launch-as.log for the caller.
@@ -144,9 +147,9 @@ std::optional<Options> ParseOptions(std::span<wchar_t*> arguments)
         {
             options.appContainer.capabilities.emplace_back(value);
         }
-        else if (name == L"--working-directory")
+        else if (name == L"--workspace" || name == L"--working-directory")
         {
-            options.workingDirectory = value;
+            options.workspace = value;
         }
         else if (name == L"--mode" && !modeSeen)
         {

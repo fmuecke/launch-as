@@ -20,7 +20,7 @@ namespace
 {
 
 [[nodiscard]] DWORD SendLaunchRequest(std::wstring requestId, const std::string& request,
-    BrokerControlConnection& connection, DWORD& processId, bool log)
+    std::wstring_view workspace, BrokerControlConnection& connection, DWORD& processId, bool log)
 {
     LaunchLog diagnostics;
     if (log)
@@ -64,9 +64,24 @@ namespace
         return ERROR_SUCCESS;
     }
     DWORD brokerError = ERROR_INVALID_DATA;
-    if (broker::ParseErrorResponse(response, connection.requestId(), brokerError))
+    std::wstring reason;
+    if (broker::ParseErrorResponse(response, connection.requestId(), brokerError, &reason))
     {
         connection.log().Record(L"client.launch_failed", brokerError);
+        if (brokerError == ERROR_INVALID_ACL)
+        {
+            constexpr std::wstring_view prefix = L"workspace_acl:";
+            if (reason.starts_with(prefix))
+            {
+                std::wcerr << L"Error: Workspace has unsafe access rights.\n"
+                           << std::wstring_view(reason).substr(prefix.size()) << L"\n";
+            }
+            else
+            {
+                std::wcerr << L"Could not validate the ACL for workspace '" << workspace << L"': "
+                           << FormatWindowsError(brokerError) << L"\n";
+            }
+        }
         connection.Reset();
         return brokerError;
     }
@@ -93,7 +108,7 @@ void BrokerControlConnection::Reset(HANDLE pipe) noexcept
 }
 
 DWORD LaunchBrokerInteractive(std::wstring_view profileId, std::span<const std::wstring> arguments,
-    std::wstring_view workingDirectory, std::wstring_view leasePipe, std::wstring_view nonce,
+    std::wstring_view workspace, std::wstring_view leasePipe, std::wstring_view nonce,
     BrokerControlConnection& connection, DWORD& processId, bool restrictAccess, bool lowIntegrity,
     bool log)
 {
@@ -108,7 +123,7 @@ DWORD LaunchBrokerInteractive(std::wstring_view profileId, std::span<const std::
     if (!broker::BuildInteractiveLaunchRequest(requestId,
             profileId,
             arguments,
-            workingDirectory,
+            workspace,
             leasePipe,
             nonce,
             request,
@@ -118,11 +133,11 @@ DWORD LaunchBrokerInteractive(std::wstring_view profileId, std::span<const std::
     {
         return ERROR_INVALID_PARAMETER;
     }
-    return SendLaunchRequest(std::move(requestId), request, connection, processId, log);
+    return SendLaunchRequest(std::move(requestId), request, workspace, connection, processId, log);
 }
 
 DWORD LaunchBrokerConsole(std::wstring_view profileId, std::span<const std::wstring> arguments,
-    std::wstring_view workingDirectory, const TerminalPipeNames& pipes, bool inheritCursor,
+    std::wstring_view workspace, const TerminalPipeNames& pipes, bool inheritCursor,
     BrokerControlConnection& connection, DWORD& processId, bool restrictAccess, bool lowIntegrity,
     bool log, const AppContainerOptions& appContainer, bool allowContainerCreation)
 {
@@ -137,7 +152,7 @@ DWORD LaunchBrokerConsole(std::wstring_view profileId, std::span<const std::wstr
     if (!broker::BuildConsoleLaunchRequest(requestId,
             profileId,
             arguments,
-            workingDirectory,
+            workspace,
             pipes.input,
             pipes.output,
             pipes.resize,
@@ -151,7 +166,7 @@ DWORD LaunchBrokerConsole(std::wstring_view profileId, std::span<const std::wstr
     {
         return ERROR_INVALID_PARAMETER;
     }
-    return SendLaunchRequest(std::move(requestId), request, connection, processId, log);
+    return SendLaunchRequest(std::move(requestId), request, workspace, connection, processId, log);
 }
 
 DWORD WaitForBrokerConsoleExit(

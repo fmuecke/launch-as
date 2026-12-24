@@ -104,7 +104,6 @@ try {
     foreach ($log in $phaseLogs) {
         Remove-Item -LiteralPath $log.LocalPath -Force -ErrorAction SilentlyContinue
     }
-    Copy-Item -Path (Join-Path $SourceDirectory '*') -Destination $workDirectory -Force
 
     if (Get-LocalUser -Name $callerAccount -ErrorAction SilentlyContinue) {
         throw "The reserved Sandbox caller already exists: $callerAccount"
@@ -121,10 +120,12 @@ try {
     Add-LocalGroupMember -Group $administrators -Member $callerUser
     $callerWasAddedToAdministrators = $true
 
-    & icacls.exe $workDirectory /grant "*$($callerUser.SID):(OI)(CI)RX" | Out-Null
+    & icacls.exe $workDirectory /inheritance:r /grant '*S-1-5-18:(OI)(CI)F' `
+        '*S-1-5-32-544:(OI)(CI)F' "*$($callerUser.SID):(OI)(CI)RX" | Out-Null
     if ($LASTEXITCODE -ne 0) {
         throw "Granting the Sandbox caller access to $workDirectory failed."
     }
+    Copy-Item -Path (Join-Path $SourceDirectory '*') -Destination $workDirectory -Force
     & icacls.exe $resultDirectory /grant "*$($callerUser.SID):(OI)(CI)M" | Out-Null
     if ($LASTEXITCODE -ne 0) {
         throw "Granting the Sandbox caller access to $resultDirectory failed."
@@ -170,6 +171,12 @@ try {
     & icacls.exe $workDirectory /grant "*$($targetUser.SID):(OI)(CI)RX" | Out-Null
     if ($LASTEXITCODE -ne 0) {
         throw "Granting the Sandbox target access to $workDirectory failed."
+    }
+    $workspaceParent = Join-Path $workDirectory 'read-scope-workspaces'
+    $null = New-Item -ItemType Directory -Path $workspaceParent
+    & icacls.exe $workspaceParent /grant "*$($callerUser.SID):(OI)(CI)F" | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        throw "Granting the Sandbox caller access to $workspaceParent failed."
     }
 
     Stop-Service -Name 'launch-as-broker' -ErrorAction Stop

@@ -31,9 +31,16 @@ compromise can compromise the host.
 The optional `--restrict-access` flag adds a write-restricted token, including the target
 user, logon SID, and Everyone for Windows runtime compatibility. It leaves integrity unchanged
 and permits writes wherever those SIDs have write access within accessible paths.
+The broker rejects existing reparse components and checks the permanent workspace and ancestor
+ACLs before widening the read scope. It rejects rights that let the managed account rename or
+delete path components or change their ACLs. Workspace contents can remain writable and
+deletable. The replacement check protects directory names against rename and deletion.
+A writable workspace can still permit in-place reparse changes. The broker opens workspace
+components without following reparse points for validation and filesystem preparation.
+Both `--restrict-access` and AppContainer reject workspaces at or below the managed user's profile.
 The independent `--low-integrity` flag lowers integrity to Low. Both flags can be combined.
 
-Console-only `--appcontainer-experimental-experimental` instead applies Windows AppContainer security capabilities to
+Console-only `--appcontainer-experimental` instead applies Windows AppContainer security capabilities to
 the command created by the terminal host. Descendants inherit confinement. The terminal host
 remains outside the container. The default capability list is empty; explicit capabilities
 expand access, and network capabilities can authorize DNS-service requests. It cannot combine

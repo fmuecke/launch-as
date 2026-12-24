@@ -275,11 +275,16 @@ void ObserveSessionAssignment()
 
     std::wstring resolved;
     const std::filesystem::path nonCanonicalDirectory = currentDirectory / L".";
+    std::vector<launch_as::UniqueHandle> checkedPath;
     return Expect(launch_as::broker::ResolveBrokerWorkingDirectory(
                       nonCanonicalDirectory.native(), resolved) == ERROR_SUCCESS,
                L"The broker rejected an existing local working directory.") &&
            Expect(resolved == expectedDirectory.native(),
-               L"The broker did not canonicalize the working directory.");
+               L"The broker did not canonicalize the working directory.") &&
+           Expect(launch_as::broker::ResolveBrokerWorkingDirectory(
+                      nonCanonicalDirectory.native(), resolved, &checkedPath) == ERROR_SUCCESS &&
+                      resolved == expectedDirectory.native() && !checkedPath.empty(),
+               L"The broker did not keep the ordinary workspace path open after resolving it.");
 }
 
 [[nodiscard]] bool TestJobTerminationConfirmsActiveProcessZero()

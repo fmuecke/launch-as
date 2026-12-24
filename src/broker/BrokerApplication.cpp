@@ -274,11 +274,18 @@ DWORD BrokerApplication::Launch(
             result != ERROR_SUCCESS && readScope != nullptr ? readScope->failurePath() : L"";
         if (result != ERROR_SUCCESS && sessionReserved)
         {
+            if (result == ERROR_INVALID_ACL && readScope != nullptr &&
+                !readScope->workspaceAclError().empty())
+            {
+                session.workspaceAclError =
+                    readScope->workspaceAclError() + L" to '" + request.profileId + L"'.";
+            }
             child.TerminateAndWaitForExitConfirmed();
             const DWORD restoreError = ReleaseSession(request);
             if (restoreError != ERROR_SUCCESS)
             {
                 result = restoreError;
+                session.workspaceAclError.clear();
             }
             sessionReserved = false;
         }
@@ -316,6 +323,10 @@ DWORD BrokerApplication::Launch(
     }
     sessionReserved = true;
     std::lock_guard launchLock(launchMutex_);
+    if (readScope != nullptr)
+    {
+        readScope->ClearFailurePath();
+    }
     if (request.log)
     {
         LogLaunchAction(

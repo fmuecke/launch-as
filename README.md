@@ -20,7 +20,7 @@ the caller's logon SID or its default access to the caller's processes.
 
 This is a general-purpose alternate-account launcher: its authorised caller can choose a configured
 launch-as-managed account and any absolute executable. Default launches provide identity separation;
-`--appcontainer-experimental-experimental` adds Windows AppContainer confinement for console commands. Neither protects
+`--appcontainer-experimental` adds Windows AppContainer confinement for console commands. Neither protects
 against a local administrator or kernel-level attacker. Interactive mode puts
 the target on the caller's shared desktop, so screen, window, clipboard, and input interaction are
 intentionally possible even though the target retains an independent logon SID.
@@ -111,7 +111,7 @@ From a normal terminal, launch a configured launch-as-managed account in the cur
 ```powershell
 .\launch-as.exe `
     --user LaunchAsUser `
-    --working-directory C:\dev\project `
+    --workspace C:\dev\project `
     -- C:\Windows\System32\cmd.exe /d /k
 ```
 
@@ -119,13 +119,16 @@ From a normal terminal, launch a configured launch-as-managed account in the cur
 creates the terminal data pipes, and returns the target program's exit code. The broker owns the
 temporary launch password and kills the console job when the client control connection closes.
 
+The workspace is the child process's initial current directory. If you omit `--workspace`, the
+launcher uses its own current directory. Existing scripts can still use the old `--working-directory` alias.
+
 For a GUI program, select interactive mode explicitly:
 
 ```powershell
 .\launch-as.exe `
     --mode interactive `
     --user LaunchAsUser `
-    --working-directory C:\dev\project `
+    --workspace C:\dev\project `
     -- C:\Windows\System32\notepad.exe
 ```
 
@@ -180,21 +183,21 @@ Console and interactive launches support these controls:
   It changes only folder DACLs, without propagating ACEs or editing individual file DACLs.
   It removes traversal bypass from the launch token, so protected child ACLs cannot bypass
   a base deny through ordinary paths.
-  No new write permissions are granted; profile and working-directory writes retain normal
-  ACL requirements.
+  The broker checks the permanent ACL of the workspace and its ancestors. It rejects unsafe
+  paths before widening the read scope. See [workspace permissions](#workspace-permissions).
 
 - `--low-integrity` independently lowers token integrity to Low. Combine it with
   `--restrict-access` for both controls. Descendants inherit the token controls. Without
   `--restrict-access`, reads follow normal ACLs.
 
-Console launches also support `--appcontainer-experimental-experimental-experimental`, with **zero capabilities by default**:
+Console launches also support `--appcontainer-experimental`, with **zero capabilities by default**:
 
 ```powershell
-.\launch-as.exe --user LaunchAsUser --working-directory C:\dev\project `
-    --appcontainer-experimental-experimental-experimental-experimental-experimental -- C:\Windows\System32\cmd.exe
+.\launch-as.exe --user LaunchAsUser --workspace C:\dev\project `
+    --appcontainer-experimental -- C:\Windows\System32\cmd.exe
 ```
 
-Repeat `--appcontainer-experimental-experimental-experimental-capability <name-or-SID>` to grant capabilities explicitly, for example
+Repeat `--appcontainer-capability <name-or-SID>` to grant capabilities explicitly, for example
 `internetClient`, `privateNetworkClientServer`, or a capability SID such as `S-1-15-3-1`.
 These network capabilities also permit DNS-service requests; leave them absent when preventing
 service-mediated DNS exfiltration is the goal. Windows derives custom capability names too,
@@ -315,6 +318,22 @@ trees and other writable Low locations remain accessible. SMB shares, filesystem
 integrity enforcement, network access, and services acting on the workload's behalf are outside
 this control. Never run unrelated programs unconfined as the managed account: they could execute
 content changed in its writable profile.
+
+### Workspace permissions
+
+Both `--restrict-access` and AppContainer require a workspace outside the managed account's
+Windows profile. For `--restrict-access`, provision the workspace under trusted directories. Grant the
+managed account read and execute access and permission to create files and subdirectories on
+the root. Grant inheritable Modify on its contents so the account can edit, rename, and delete
+them. The broker grants no workspace write permissions.
+
+The managed account must lack DELETE on the workspace and its ancestors, FILE_DELETE_CHILD
+on the ancestors, and WRITE_DAC and WRITE_OWNER throughout the path. Check ownership and
+group grants as well. A failed check rejects the launch. The CLI identifies the offending folder
+and permission, which are also recorded in the `launch-as-broker` Application event.
+
+For a combined `--restrict-access --low-integrity` launch, have the owner or administrator
+apply an inheritable Low integrity label to the workspace root in advance.
 
 ## Build and test
 

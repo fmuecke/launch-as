@@ -388,7 +388,7 @@ DWORD LabelRoot(std::wstring_view directory, PACL label, WriteScopeBudget& budge
 }
 
 DWORD PrepareWriteScope(HANDLE token, std::wstring_view profileDirectory,
-    std::wstring_view workingDirectory, DWORD maximumObjects, DWORD timeoutMilliseconds)
+    std::wstring_view workspace, DWORD maximumObjects, DWORD timeoutMilliseconds)
 {
     // Share one budget across both trees, including already-Low and unavailable objects.
     WriteScopeBudget budget {maximumObjects, GetTickCount64() + timeoutMilliseconds};
@@ -412,8 +412,7 @@ DWORD PrepareWriteScope(HANDLE token, std::wstring_view profileDirectory,
         return impersonationError;
     }
     const DWORD profileError = LabelRoot(profileDirectory, label, budget);
-    return profileError == ERROR_SUCCESS ? LabelRoot(workingDirectory, label, budget)
-                                         : profileError;
+    return profileError == ERROR_SUCCESS ? LabelRoot(workspace, label, budget) : profileError;
 }
 
 } // namespace
@@ -431,19 +430,19 @@ void SetBrokerWriteScopeChildObserverForTesting(
 }
 
 DWORD PrepareBrokerWriteScopeWithLimitsForTesting(HANDLE token, std::wstring_view profileDirectory,
-    std::wstring_view workingDirectory, DWORD maximumObjects, DWORD timeoutMilliseconds)
+    std::wstring_view workspace, DWORD maximumObjects, DWORD timeoutMilliseconds)
 {
     return PrepareWriteScope(
-        token, profileDirectory, workingDirectory, maximumObjects, timeoutMilliseconds);
+        token, profileDirectory, workspace, maximumObjects, timeoutMilliseconds);
 }
 #endif
 
 DWORD PrepareBrokerWriteScope(
-    HANDLE token, std::wstring_view profileDirectory, std::wstring_view workingDirectory)
+    HANDLE token, std::wstring_view profileDirectory, std::wstring_view workspace)
 {
     return PrepareWriteScope(token,
         profileDirectory,
-        workingDirectory,
+        workspace,
         MaximumWriteScopeObjects,
         WriteScopeTimeoutMilliseconds);
 }

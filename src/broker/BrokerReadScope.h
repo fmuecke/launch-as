@@ -35,7 +35,16 @@ class BrokerReadScope final
     void SetObserver(Observer observer);
     [[nodiscard]] DWORD Ensure(HANDLE token, std::wstring_view profile, std::wstring_view work);
     [[nodiscard]] DWORD Restore();
+    void ClearFailurePath() noexcept
+    {
+        failurePath_.clear();
+        workspaceAclError_.clear();
+    }
     [[nodiscard]] const std::wstring& failurePath() const noexcept { return failurePath_; }
+    [[nodiscard]] const std::wstring& workspaceAclError() const noexcept
+    {
+        return workspaceAclError_;
+    }
 #ifdef LAUNCH_AS_TESTING
     [[nodiscard]] DWORD EnsureForTesting(HANDLE token, std::span<const std::wstring> volumes,
         std::span<const std::wstring> readable, std::wstring_view profile, std::wstring_view work,
@@ -55,7 +64,9 @@ class BrokerReadScope final
     };
     [[nodiscard]] DWORD EnsureRoots(HANDLE token, std::span<const std::wstring> volumes,
         std::span<const std::wstring> readable, std::wstring_view profile, std::wstring_view work,
-        DWORD maximumObjects = 10'000, DWORD timeoutMilliseconds = 30'000);
+        DWORD maximumObjects = 10'000, DWORD timeoutMilliseconds = 30'000,
+        bool validateWorkspace = true);
+    [[nodiscard]] DWORD ValidateWorkspace(HANDLE token, const std::vector<UniqueHandle>& pins);
     [[nodiscard]] DWORD Visit(std::wstring_view path, UniqueHandle object, DWORD depth,
         DWORD& remaining, ULONGLONG deadline);
     [[nodiscard]] DWORD SetAccess(Entry& entry, DWORD mask, bool readableRoot = false);
@@ -67,6 +78,7 @@ class BrokerReadScope final
     std::map<std::wstring, Entry> entries_;
     std::map<std::wstring, std::wstring> volumes_;
     std::wstring failurePath_;
+    std::wstring workspaceAclError_;
     Observer observer_;
 };
 

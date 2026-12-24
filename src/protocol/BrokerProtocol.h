@@ -122,16 +122,16 @@ enum class ParseResult
     std::wstring_view profileId, std::span<const std::wstring> arguments,
     std::wstring_view workingDirectory, std::wstring_view leasePipe, std::wstring_view nonce,
     std::string& request, bool restrictAccess = false, bool lowIntegrity = false, bool log = false);
-[[nodiscard]] std::string BuildErrorResponse(
-    std::wstring_view requestId, std::string_view reasonCode, DWORD win32Error);
+[[nodiscard]] std::string BuildErrorResponse(std::wstring_view requestId,
+    std::string_view reasonCode, DWORD win32Error, std::wstring_view detail = {});
 [[nodiscard]] std::string BuildSuccessResponse(
     std::wstring_view requestId, std::string_view reasonCode);
 [[nodiscard]] std::string BuildListResponse(
     std::wstring_view requestId, std::span<const std::wstring> accounts);
 [[nodiscard]] bool ParseListResponse(
     std::string_view response, std::wstring_view requestId, std::vector<std::wstring>& accounts);
-[[nodiscard]] bool ParseErrorResponse(
-    std::string_view response, std::wstring_view requestId, DWORD& win32Error);
+[[nodiscard]] bool ParseErrorResponse(std::string_view response, std::wstring_view requestId,
+    DWORD& win32Error, std::wstring* reasonCode = nullptr);
 [[nodiscard]] std::string BuildLaunchSuccessResponse(std::wstring_view requestId, DWORD processId);
 [[nodiscard]] bool ParseLaunchSuccessResponse(
     std::string_view response, std::wstring_view requestId, DWORD& processId);

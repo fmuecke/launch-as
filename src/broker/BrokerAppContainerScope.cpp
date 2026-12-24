@@ -137,7 +137,8 @@ DWORD GrantPackageAccess(HANDLE token, HANDLE object, PSID sid)
         nullptr);
 }
 
-DWORD GrantRoot(HANDLE token, const std::filesystem::path& path, PSID sid, std::wstring& context)
+DWORD OpenRoot(HANDLE token, const std::filesystem::path& path,
+    std::vector<UniqueHandle>& components, std::wstring& context)
 {
     context = L"validate and open preparation root '" + path.native() + L"'";
     if (!path.is_absolute() || path == path.root_path() || path.native().starts_with(L"\\\\") ||
@@ -186,7 +187,6 @@ DWORD GrantRoot(HANDLE token, const std::filesystem::path& path, PSID sid, std::
         }
     }
     // Hold every ancestor against replacement and reject junctions before opening the tree.
-    std::vector<UniqueHandle> ancestors;
     UniqueHandle volume;
     {
         AccountImpersonation account;
@@ -207,12 +207,12 @@ DWORD GrantRoot(HANDLE token, const std::filesystem::path& path, PSID sid, std::
             return GetLastError();
         }
     }
-    ancestors.push_back(std::move(volume));
+    components.push_back(std::move(volume));
     for (const auto& component : path.relative_path().parent_path())
     {
         UniqueHandle ancestor;
         DWORD error = OpenAsAccount(
-            token, ancestors.back().get(), component.native(), FILE_READ_ATTRIBUTES, ancestor);
+            token, components.back().get(), component.native(), FILE_READ_ATTRIBUTES, ancestor);
         if (error != ERROR_SUCCESS)
         {
             return error;
@@ -227,12 +227,12 @@ DWORD GrantRoot(HANDLE token, const std::filesystem::path& path, PSID sid, std::
         {
             return ERROR_ACCESS_DENIED;
         }
-        ancestors.push_back(std::move(ancestor));
+        components.push_back(std::move(ancestor));
     }
     UniqueHandle object;
     context = L"verify managed account read/write/execute access on '" + path.native() + L"'";
     DWORD error = OpenAsAccount(token,
-        ancestors.back().get(),
+        components.back().get(),
         path.filename().native(),
         FILE_GENERIC_READ | FILE_GENERIC_WRITE | FILE_GENERIC_EXECUTE,
         object);
@@ -263,26 +263,69 @@ DWORD GrantRoot(HANDLE token, const std::filesystem::path& path, PSID sid, std::
     {
         return ERROR_NOT_SUPPORTED;
     }
-    context = L"grant inheritable AppContainer Modify access on '" + path.native() + L"'";
-    return GrantPackageAccess(token, object.get(), sid);
+    components.push_back(std::move(object));
+    return ERROR_SUCCESS;
 }
 
 } // namespace
 
 DWORD PrepareBrokerAppContainerScope(HANDLE token, const std::wstring& profileDirectory,
-    const std::wstring& workingDirectory, const AppContainerOptions& options, std::wstring& context)
+    const std::wstring& workspaceDirectory, const AppContainerOptions& options,
+    std::wstring& context)
 {
+    std::vector<UniqueHandle> profile, workspace;
+    DWORD error = OpenRoot(token, profileDirectory, profile, context);
+    if (error == ERROR_SUCCESS)
+    {
+        error = OpenRoot(token, workspaceDirectory, workspace, context);
+    }
+    if (error != ERROR_SUCCESS)
+    {
+        return error;
+    }
+    context = L"check that the AppContainer workspace is outside the managed profile";
+    const auto canonicalPath = [](HANDLE object, std::wstring& path)
+    {
+        path.resize(32'768);
+        const DWORD length = GetFinalPathNameByHandleW(
+            object, path.data(), static_cast<DWORD>(path.size()), VOLUME_NAME_GUID);
+        if (length == 0)
+        {
+            return GetLastError();
+        }
+        if (length >= path.size())
+        {
+            return static_cast<DWORD>(ERROR_FILENAME_EXCED_RANGE);
+        }
+        path.resize(length);
+        return static_cast<DWORD>(ERROR_SUCCESS);
+    };
+    std::wstring profilePath, workspacePath;
+    error = canonicalPath(profile.back().get(), profilePath);
+    if (error == ERROR_SUCCESS)
+    {
+        error = canonicalPath(workspace.back().get(), workspacePath);
+    }
+    if (error != ERROR_SUCCESS)
+    {
+        return error;
+    }
+    if (_wcsnicmp(profilePath.c_str(), workspacePath.c_str(), profilePath.size()) == 0 &&
+        (workspacePath.size() == profilePath.size() || workspacePath[profilePath.size()] == L'\\'))
+    {
+        return ERROR_BAD_PATHNAME;
+    }
     AppContainerIdentity identity;
     {
         // CreateAppContainerProfile is per user, even though filesystem metadata preparation
         // below uses the broker identity after each account access check.
         AccountImpersonation account;
-        DWORD error = account.Begin(token);
+        error = account.Begin(token);
         if (error != ERROR_SUCCESS)
         {
             return error;
         }
-        error = identity.Initialize(token, workingDirectory, options);
+        error = identity.Initialize(token, workspaceDirectory, options);
         if (error != ERROR_SUCCESS)
         {
             context = identity.failureContext();
@@ -290,15 +333,23 @@ DWORD PrepareBrokerAppContainerScope(HANDLE token, const std::wstring& profileDi
         }
     }
     PSID sid = identity.security()->AppContainerSid;
-    const DWORD error = GrantRoot(token, profileDirectory, sid, context);
-    return error == ERROR_SUCCESS ? GrantRoot(token, workingDirectory, sid, context) : error;
+    context = L"grant AppContainer access on '" + profileDirectory + L"'";
+    error = GrantPackageAccess(token, profile.back().get(), sid);
+    if (error != ERROR_SUCCESS)
+    {
+        return error;
+    }
+    context = L"grant AppContainer access on '" + workspaceDirectory + L"'";
+    return GrantPackageAccess(token, workspace.back().get(), sid);
 }
 
 #ifdef LAUNCH_AS_TESTING
 DWORD PrepareBrokerAppContainerRootForTesting(
     HANDLE token, const std::wstring& directory, PSID sid, std::wstring& context)
 {
-    return GrantRoot(token, directory, sid, context);
+    std::vector<UniqueHandle> components;
+    const DWORD error = OpenRoot(token, directory, components, context);
+    return error == ERROR_SUCCESS ? GrantPackageAccess(token, components.back().get(), sid) : error;
 }
 
 #endif

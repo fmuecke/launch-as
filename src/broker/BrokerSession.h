@@ -7,6 +7,8 @@
 #include "BrokerProcessLauncher.h"
 #include "InteractiveDesktopLeaseClient.h"
 
+#include <string>
+
 namespace launch_as::broker
 {
 
@@ -24,6 +26,7 @@ struct BrokerSession final
 
     BrokerChildProcess child;
     InteractiveDesktopLeaseConnection desktopLease;
+    std::wstring workspaceAclError;
 };
 
 } // namespace launch_as::broker

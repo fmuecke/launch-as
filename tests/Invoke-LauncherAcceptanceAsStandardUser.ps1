@@ -139,7 +139,8 @@ namespace LaunchAs
 
     & (Join-Path $PSScriptRoot 'Invoke-BrokerReadScopeAcceptanceTest.ps1') `
         -Account $TargetUser -LauncherPath $launcherPath `
-        -ReportRoot (Split-Path -Parent $ResultPath)
+        -ReportRoot (Split-Path -Parent $ResultPath) `
+        -WorkspaceParent (Join-Path $PSScriptRoot 'read-scope-workspaces')
 
     & (Join-Path $PSScriptRoot 'Invoke-AppContainerAcceptanceTest.ps1') `
         -Account $TargetUser -LauncherPath $launcherPath `

@@ -12,6 +12,7 @@
 #include <cstring>
 #include <limits>
 #include <ntsecapi.h>
+#include <sddl.h>
 #include <span>
 #include <string>
 #include <vector>
@@ -599,6 +600,103 @@ DWORD LogOnBrokerAccount(std::wstring_view accountName, const SecurePassword& pa
 
 namespace
 {
+// Descendant token objects must allow the user's restricting SID to adjust privileges
+// and mandatory groups; otherwise whoami and common runtimes fail.
+DWORD AllowUserTokenAdjustment(HANDLE token, PSID user)
+{
+    std::vector<BYTE> defaultDaclBuffer;
+    DWORD error = QueryTokenInformation(token, TokenDefaultDacl, defaultDaclBuffer);
+    if (error != ERROR_SUCCESS)
+    {
+        return error;
+    }
+    const auto* defaultDacl = reinterpret_cast<TOKEN_DEFAULT_DACL*>(defaultDaclBuffer.data());
+    if (defaultDacl->DefaultDacl == nullptr)
+    {
+        return ERROR_INVALID_ACL;
+    }
+    EXPLICIT_ACCESSW access {};
+    access.grfAccessPermissions = TOKEN_ADJUST_PRIVILEGES | TOKEN_ADJUST_GROUPS;
+    access.grfAccessMode = GRANT_ACCESS;
+    access.Trustee.TrusteeForm = TRUSTEE_IS_SID;
+    access.Trustee.ptstrName = reinterpret_cast<LPWSTR>(user);
+    LocalAllocation<PACL> dacl;
+    error = SetEntriesInAclW(1, &access, defaultDacl->DefaultDacl, dacl.address());
+    if (error != ERROR_SUCCESS)
+    {
+        return error;
+    }
+    TOKEN_DEFAULT_DACL newDefault {dacl.get()};
+    if (!SetTokenInformation(token, TokenDefaultDacl, &newDefault, sizeof(newDefault)))
+    {
+        return GetLastError();
+    }
+    return ERROR_SUCCESS;
+}
+
+// Windows checks a restricted token twice: against its groups and against its restricting SIDs.
+// The caller's processes and objects admit the child only through the shared logon SID, so
+// leaving that SID out of the second list denies them.
+DWORD CreateCallerObjectRestrictedToken(HANDLE token, UniqueHandle& restrictedToken)
+{
+    restrictedToken.reset();
+    std::vector<BYTE> userBuffer;
+    DWORD error = QueryTokenInformation(token, TokenUser, userBuffer);
+    if (error != ERROR_SUCCESS)
+    {
+        return error;
+    }
+    DWORD sessionId = 0;
+    DWORD returnedBytes = 0;
+    if (!GetTokenInformation(token, TokenSessionId, &sessionId, sizeof(sessionId), &returnedBytes))
+    {
+        return GetLastError();
+    }
+    const std::array<std::wstring, 8> sidTexts {
+        L"S-1-1-0",      // Everyone
+        L"S-1-5-32-545", // Users
+        L"S-1-5-11",     // Authenticated Users
+        L"S-1-5-4",      // INTERACTIVE
+        L"S-1-2-0",      // LOCAL
+        L"S-1-5-12",     // RESTRICTED: admitted by the interactive window station and desktop
+        L"S-1-5-90-0",   // Window Manager group: admitted by the theme objects
+        // This session's window manager: admitted by the session BaseNamedObjects directory
+        L"S-1-5-90-0-" + std::to_wstring(sessionId),
+    };
+    PSID user = reinterpret_cast<TOKEN_USER*>(userBuffer.data())->User.Sid;
+    std::array<LocalAllocation<PSID>, sidTexts.size()> sids;
+    std::vector<SID_AND_ATTRIBUTES> restricting {{user, 0}};
+    for (std::size_t index = 0; index < sidTexts.size(); ++index)
+    {
+        if (!ConvertStringSidToSidW(sidTexts[index].c_str(), sids[index].address()))
+        {
+            return GetLastError();
+        }
+        restricting.push_back({sids[index].get(), 0});
+    }
+    HANDLE rawToken = nullptr;
+    if (!CreateRestrictedToken(token,
+            DISABLE_MAX_PRIVILEGE,
+            0,
+            nullptr,
+            0,
+            nullptr,
+            static_cast<DWORD>(restricting.size()),
+            restricting.data(),
+            &rawToken))
+    {
+        return GetLastError();
+    }
+    UniqueHandle restricted(rawToken);
+    error = AllowUserTokenAdjustment(restricted.get(), user);
+    if (error != ERROR_SUCCESS)
+    {
+        return error;
+    }
+    restrictedToken = std::move(restricted);
+    return ERROR_SUCCESS;
+}
+
 DWORD CreateAccessRestrictedToken(HANDLE token, UniqueHandle& restrictedToken)
 {
     restrictedToken.reset();
@@ -679,46 +777,54 @@ DWORD CreateAccessRestrictedToken(HANDLE token, UniqueHandle& restrictedToken)
         return GetLastError();
     }
     UniqueHandle restricted(rawToken);
-    // Descendant token objects must allow the user's restricting SID to adjust privileges
-    // and mandatory groups; otherwise whoami and common runtimes fail.
-    std::vector<BYTE> defaultDaclBuffer;
-    error = QueryTokenInformation(restricted.get(), TokenDefaultDacl, defaultDaclBuffer);
+    error = AllowUserTokenAdjustment(restricted.get(), restricting.front().Sid);
     if (error != ERROR_SUCCESS)
     {
         return error;
-    }
-    const auto* defaultDacl = reinterpret_cast<TOKEN_DEFAULT_DACL*>(defaultDaclBuffer.data());
-    if (defaultDacl->DefaultDacl == nullptr)
-    {
-        return ERROR_INVALID_ACL;
-    }
-    EXPLICIT_ACCESSW access {};
-    access.grfAccessPermissions = TOKEN_ADJUST_PRIVILEGES | TOKEN_ADJUST_GROUPS;
-    access.grfAccessMode = GRANT_ACCESS;
-    access.Trustee.TrusteeForm = TRUSTEE_IS_SID;
-    access.Trustee.ptstrName = reinterpret_cast<LPWSTR>(restricting.front().Sid);
-    LocalAllocation<PACL> dacl;
-    error = SetEntriesInAclW(1, &access, defaultDacl->DefaultDacl, dacl.address());
-    if (error != ERROR_SUCCESS)
-    {
-        return error;
-    }
-    TOKEN_DEFAULT_DACL newDefault {dacl.get()};
-    if (!SetTokenInformation(restricted.get(), TokenDefaultDacl, &newDefault, sizeof(newDefault)))
-    {
-        return GetLastError();
     }
     restrictedToken = std::move(restricted);
     return ERROR_SUCCESS;
 }
 } // namespace
 
+DWORD ValidateCallerObjectRestriction(HANDLE token, PSID logonSid)
+{
+    std::vector<BYTE> buffer;
+    const DWORD error = QueryTokenInformation(token, TokenRestrictedSids, buffer);
+    if (error != ERROR_SUCCESS)
+    {
+        return error;
+    }
+    const auto* restricting = reinterpret_cast<const TOKEN_GROUPS*>(buffer.data());
+    if (restricting->GroupCount == 0)
+    {
+        return ERROR_ACCESS_DENIED;
+    }
+    for (DWORD index = 0; index < restricting->GroupCount; ++index)
+    {
+        if (EqualSid(restricting->Groups[index].Sid, logonSid))
+        {
+            return ERROR_ACCESS_DENIED;
+        }
+    }
+    return ERROR_SUCCESS;
+}
+
 DWORD CreateBrokerLaunchToken(
-    HANDLE token, bool restrictAccess, bool lowIntegrity, UniqueHandle& launchToken)
+    HANDLE token, TokenRestriction restriction, bool lowIntegrity, UniqueHandle& launchToken)
 {
     launchToken.reset();
+    const bool restrictAccess = restriction == TokenRestriction::FileAccess;
     UniqueHandle prepared;
-    if (restrictAccess)
+    if (restriction == TokenRestriction::CallerObjects)
+    {
+        const DWORD error = CreateCallerObjectRestrictedToken(token, prepared);
+        if (error != ERROR_SUCCESS)
+        {
+            return error;
+        }
+    }
+    else if (restrictAccess)
     {
         const DWORD error = CreateAccessRestrictedToken(token, prepared);
         if (error != ERROR_SUCCESS)

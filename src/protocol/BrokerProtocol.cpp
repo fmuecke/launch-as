@@ -742,12 +742,27 @@ bool BuildConsoleLaunchRequest(std::wstring_view requestId, std::wstring_view pr
     return request.size() <= MaximumMessageBytes;
 }
 
+// Caller access is an opt-out from the shared-SID restriction. That restriction replaces the
+// --restrict-access token, so the two cannot combine.
+[[nodiscard]] static bool IsValidLogonSidSharing(
+    bool shareLogonSid, bool allowCallerAccess, bool restrictAccess, bool appContainer) noexcept
+{
+    if (allowCallerAccess)
+    {
+        return shareLogonSid && !appContainer;
+    }
+    return !shareLogonSid || appContainer || !restrictAccess;
+}
+
 bool BuildInteractiveLaunchRequest(std::wstring_view requestId, std::wstring_view profileId,
     std::span<const std::wstring> arguments, std::wstring_view workingDirectory,
     std::wstring_view leasePipe, std::wstring_view nonce, std::string& request, bool restrictAccess,
-    bool lowIntegrity, bool log, const AppContainerOptions& appContainer, bool shareLogonSid)
+    bool lowIntegrity, bool log, const AppContainerOptions& appContainer, bool shareLogonSid,
+    bool allowCallerAccess)
 {
     if (!IsValidAppContainerOptions(appContainer) ||
+        !IsValidLogonSidSharing(
+            shareLogonSid, allowCallerAccess, restrictAccess, appContainer.enabled) ||
         (appContainer.enabled && (restrictAccess || lowIntegrity)) || leasePipe.empty() ||
         nonce.empty() || !IsValidUtf16(leasePipe) || !IsValidUtf16(nonce) ||
         !BeginLaunchRequest(
@@ -771,6 +786,10 @@ bool BuildInteractiveLaunchRequest(std::wstring_view requestId, std::wstring_vie
     if (shareLogonSid)
     {
         request += ",\"shareLogonSid\":true";
+    }
+    if (allowCallerAccess)
+    {
+        request += ",\"allowCallerAccess\":true";
     }
     request += ",\"interactive\":{\"leasePipe\":";
     AppendJsonString(request, leasePipe);
@@ -814,6 +833,7 @@ ParseResult ParseBrokerRequest(std::string_view message, BrokerRequest& request)
     bool capabilities = false;
     bool allowContainerCreation = false;
     bool shareLogonSid = false;
+    bool allowCallerAccess = false;
     const bool parsed = ReadObject(reader,
         [&](std::wstring_view name)
         {
@@ -904,6 +924,10 @@ ParseResult ParseBrokerRequest(std::string_view message, BrokerRequest& request)
             {
                 return FirstSeen(shareLogonSid) && reader.Boolean(request.shareLogonSid);
             }
+            if (name == L"allowCallerAccess")
+            {
+                return FirstSeen(allowCallerAccess) && reader.Boolean(request.allowCallerAccess);
+            }
             return false;
         });
     if (!parsed || !reader.End() || !version || !requestId || !operation ||
@@ -917,7 +941,7 @@ ParseResult ParseBrokerRequest(std::string_view message, BrokerRequest& request)
     {
         if (profile || mode || arguments || workingDirectory || console || interactive || force ||
             restrictAccess || lowIntegrity || log || appContainer || capabilities ||
-            allowContainerCreation || shareLogonSid)
+            allowContainerCreation || shareLogonSid || allowCallerAccess)
         {
             return ParseResult::InvalidRequest;
         }
@@ -933,7 +957,7 @@ ParseResult ParseBrokerRequest(std::string_view message, BrokerRequest& request)
     {
         if (mode || arguments || workingDirectory || console || interactive || restrictAccess ||
             lowIntegrity || log || appContainer || capabilities || allowContainerCreation ||
-            shareLogonSid)
+            shareLogonSid || allowCallerAccess)
         {
             return ParseResult::InvalidRequest;
         }
@@ -951,6 +975,10 @@ ParseResult ParseBrokerRequest(std::string_view message, BrokerRequest& request)
     {
         // Interactive container creation is a launcher-side lease; the broker never grants it.
         if (allowContainerCreation || console || !interactive ||
+            !IsValidLogonSidSharing(request.shareLogonSid,
+                request.allowCallerAccess,
+                request.restrictAccess,
+                request.appContainer.enabled) ||
             !IsInteractiveLeasePipeName(request.interactive.leasePipe) ||
             !IsRequestId(request.interactive.nonce))
         {
@@ -960,7 +988,8 @@ ParseResult ParseBrokerRequest(std::string_view message, BrokerRequest& request)
         return ParseResult::Success;
     }
     if (launchMode != LaunchMode::Console || !console || interactive || shareLogonSid ||
-        !IsConsolePipeName(request.console.pipeIn) || !IsConsolePipeName(request.console.pipeOut) ||
+        allowCallerAccess || !IsConsolePipeName(request.console.pipeIn) ||
+        !IsConsolePipeName(request.console.pipeOut) ||
         !IsConsolePipeName(request.console.pipeResize) ||
         request.console.pipeIn == request.console.pipeOut ||
         request.console.pipeIn == request.console.pipeResize ||

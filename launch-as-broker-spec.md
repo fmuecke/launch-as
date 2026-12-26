@@ -25,7 +25,7 @@ The caller never receives, reads, or decrypts the restricted account password. D
 keep an independent logon SID. Current interactive opt-ins are exceptions to the independent-SID
 requirements in the original design below: interactive AppContainer shares the authenticated
 caller's logon SID under confinement; `--share-logon-sid` explicitly permits sharing it without
-that confinement. See the current contract in section 8.1 and the security implications in the
+that confinement, under a restricted token unless `--allow-caller-access` is also given. See the current contract in section 8.1 and the security implications in the
 [threat model](THREAT_MODEL.md).
 
 ---
@@ -328,11 +328,22 @@ requests, including when false; duplicate or non-boolean values are invalid. Omi
 to false. Interactive AppContainer requests already share the SID and may also supply this field;
 they must still pass AppContainer validation before resume.
 
-Shared-SID launches need no desktop or named-object directory lease, including with the
-launcher-side `--allow-container-creation` flag. The child already has the caller SID's directory
-access. Sharing without an AppContainer enables native theming and best-effort borders but also
+Without an AppContainer, the broker creates the child with a fully restricted token. Its restricting
+SIDs are the account, `Everyone`, `Users`, `Authenticated Users`, `INTERACTIVE`, `LOCAL`,
+`RESTRICTED`, `S-1-5-90-0` and `S-1-5-90-0-<session>`; the shared logon SID is not among them. The
+broker verifies this on the suspended child and fails the launch otherwise. `restrictAccess` needs a
+different token, so combining it with `shareLogonSid` is invalid unless `allowCallerAccess` is true.
+
+`"allowCallerAccess":true`, corresponding to `--allow-caller-access`, omits the restricted token. It
+is valid only with `shareLogonSid` and without `appContainer`; it is rejected on console and
+management requests, and defaults to false. The broker returns `session_limit_reached` when an
+account would run shared-SID sessions with and without this field at the same time.
+
+Shared-SID launches need no desktop or named-object directory lease. The client requires
+`--allow-caller-access` for `--allow-container-creation` with a shared SID. Sharing enables native
+theming and best-effort borders. With caller access it also permits
 caller-process and named-object access where ACLs admit that SID. The client warns about this;
-the broker audits the explicit `shareLogonSid` setting. Separate workload confinement, such as
+the broker audits the `shareLogonSid` and `allowCallerAccess` settings. Separate workload confinement, such as
 AppContainer or a validated MXC setup, must mitigate that access for untrusted workloads. Neither
 Low integrity, write restriction nor permission to create containers restores this separation.
 

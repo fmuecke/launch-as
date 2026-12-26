@@ -105,3 +105,56 @@ is unchanged. Implementation findings:
 - Running an AppContainer launch before the write-scope acceptance makes its `--low-integrity`
   console check fail. The baseline reproduces this with the existing console AppContainer phase
   moved first, so the interactive case runs last.
+
+## Restricted token that keeps theming (2026-12-26)
+
+Question: can Anthropic `sandbox-runtime`'s token filtering harden `--share-logon-sid`? Measured in
+a disposable Windows Sandbox guest (26100). Implemented as the default for `--share-logon-sid`;
+`--allow-caller-access` opts out.
+
+A deny-only logon SID does not work: GUI startup fails with `0xC0000142` because the desktop is
+granted through that SID. A restricted token does. The logon SID stays enabled but is left out of
+the restricting list, so objects granted only to the caller and its logon SID fail the second check.
+
+Working restricting list (no `WRITE_RESTRICTED`): the account SID, `Everyone`, `Users`,
+`Authenticated Users`, `INTERACTIVE`, `LOCAL`, plus:
+
+| Restricting SID | Needed because |
+| --- | --- |
+| `S-1-5-12` (`RESTRICTED`) | `WinSta0` and `Default` grant it. Without it: `0xC0000142`. |
+| `S-1-5-90-0` (Window Manager group) | `ThemeSection` grants it. |
+| `S-1-5-90-0-<session>` (DWM-*n*) | The session `BaseNamedObjects` grants it create access. |
+
+The two window-manager SIDs were only tested together; the reasons come from the object DACLs.
+`ALL APPLICATION PACKAGES` cannot be used: `CreateRestrictedToken` fails with error 87.
+
+| Child token (shared SID) | Theming | Caller `VM_READ` | Terminate caller process | Caller event/section | Create named object |
+| --- | --- | --- | --- | --- | --- |
+| Unrestricted (today) | Yes | Yes | Yes | Read and write | Yes |
+| Token shape of `--restrict-access` | Yes | Yes | Yes | Read and write | Yes |
+| Same, Low integrity | Yes | No | Yes | Read | Yes |
+| `WRITE_RESTRICTED`, no logon SID, `RESTRICTED` | Yes | Yes | Yes | Denied | No |
+| Same, Low integrity | Yes | No | Yes | Denied | No |
+| Full, `RESTRICTED` only | No | No | No | Denied | No |
+| **Full, `RESTRICTED` + window-manager SIDs** | **Yes** | **No** | **No** | **Denied** | **Yes** |
+
+Compatibility of the last row: Windows PowerShell (including `Add-Type` and CIM), PowerShell 7, Node
+child processes and named pipes, Character Map, WinForms, DPAPI, and loopback TCP worked. VS Code
+crashes in Chromium's sandbox (`0x80000003`) and works only with `--no-sandbox`. The
+`--restrict-access` token shape has the same VS Code failure.
+
+Remaining exposure:
+
+- The child still read and wrote the clipboard, captured the caller's window pixels, sent messages
+  to its window, and saw its keystrokes through a `WH_KEYBOARD_LL` hook.
+- Job UI restrictions blocked the messages and clipboard, but not the hook or screen capture.
+- The child can open an unrestricted process of the same account for memory writes and thread
+  creation. The broker therefore rejects overlapping restricted and unrestricted shared-SID
+  sessions of one account.
+- A process created through WMI kept the restrictions. Task Scheduler, other COM servers, and
+  logons with known credentials were not tested.
+
+Limits of the evidence: the tables come from tokens derived from a seclogon child. The installed
+broker's own token was then checked for theming, caller event and caller process access only. The
+probe caller was an elevated guest token filtered to Medium with a standard-user default DACL. Reuse of
+the window-manager SIDs relies on undocumented object DACLs that may change between Windows builds.

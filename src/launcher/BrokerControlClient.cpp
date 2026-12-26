@@ -113,7 +113,7 @@ DWORD LaunchBrokerInteractive(std::wstring_view profileId, std::span<const std::
     std::wstring_view workspace, std::wstring_view leasePipe, std::wstring_view nonce,
     BrokerControlConnection& connection, DWORD& processId, bool restrictAccess, bool lowIntegrity,
     bool log, const AppContainerOptions& appContainer, bool shareLogonSid,
-    std::wstring* appContainerSid)
+    std::wstring* appContainerSid, bool allowCallerAccess)
 {
     connection.Reset();
     processId = 0;
@@ -143,7 +143,8 @@ DWORD LaunchBrokerInteractive(std::wstring_view profileId, std::span<const std::
             lowIntegrity,
             log,
             appContainer,
-            shareLogonSid))
+            shareLogonSid,
+            allowCallerAccess))
     {
         return ERROR_INVALID_PARAMETER;
     }

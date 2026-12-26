@@ -18,8 +18,8 @@ account password or a reusable primary token. Public interactive mode can place 
 caller's shared desktop while preserving broker ownership of those secrets and handles.
 
 The central security claim is conditional: the workload should not gain access to the caller's
-processes through the caller's logon SID unless the explicit shared-SID opt-in is used without
-separate confinement. Console mode also keeps the workload off the caller's
+processes through the caller's logon SID unless `--allow-caller-access` is used without separate
+confinement. Console mode also keeps the workload off the caller's
 interactive desktop; interactive mode deliberately opens that UI surface. Files, services, network
 endpoints, and other objects that already admit the managed account remain accessible. A distinct
 logon SID does not override permissive object ACLs.
@@ -71,6 +71,20 @@ Interactive `--share-logon-sid` explicitly opts out of the independent-logon-SID
 without an AppContainer. It enables native theming and best-effort orange borders, and requires
 interactive mode. The broker derives the shared SID from the authenticated caller and validates
 the child's SID and session before resume. Shared-SID launches take no desktop/directory lease.
+By default the broker gives the child a fully restricted token whose restricting SIDs omit the
+shared logon SID, and verifies this before resume. Objects that admit the child only through that
+SID, including default caller processes, events and sections, then deny all access. The restricting
+SIDs include `RESTRICTED` for the desktop and the window manager's SIDs for theming and the session
+named-object directory. These depend on undocumented object DACLs. Remaining limits:
+
+- An object that grants both the logon SID and a restricting SID (for example `Everyone`, `Users`,
+  `RESTRICTED` or a window manager SID) stays accessible.
+- The clipboard, screen contents, keyboard hooks and window messages stay exposed.
+- Same-account processes can control each other. The broker rejects overlapping restricted and
+  `--allow-caller-access` sessions of one account, but cannot see processes that outlive a session
+  outside its Job, such as ones created through WMI or Task Scheduler.
+
+The explicit `--allow-caller-access` opt-out removes this token.
 Without separate confinement, caller-SID ACL grants can allow caller-process memory reads,
 termination and named-object read/write access, as demonstrated by the theming probes.
 Neither `--restrict-access` nor `--low-integrity` restores this separation. Deployments must mitigate

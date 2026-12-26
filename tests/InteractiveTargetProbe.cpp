@@ -157,12 +157,81 @@ LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
     return status == 0 ? ERROR_SUCCESS : toDosError(status);
 }
 
+[[nodiscard]] DWORD ReadIntegrityRid(DWORD& rid)
+{
+    rid = 0;
+    HANDLE token = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token))
+    {
+        return GetLastError();
+    }
+    alignas(TOKEN_MANDATORY_LABEL)
+        BYTE buffer[sizeof(TOKEN_MANDATORY_LABEL) + SECURITY_MAX_SID_SIZE] {};
+    DWORD returned = 0;
+    const BOOL read =
+        GetTokenInformation(token, TokenIntegrityLevel, buffer, sizeof(buffer), &returned);
+    const DWORD error = read ? ERROR_SUCCESS : GetLastError();
+    CloseHandle(token);
+    if (read)
+    {
+        PSID sid = reinterpret_cast<TOKEN_MANDATORY_LABEL*>(buffer)->Label.Sid;
+        rid = *GetSidSubAuthority(sid, *GetSidSubAuthorityCount(sid) - 1U);
+    }
+    return error;
+}
+
+// Stands in for a caller process. It explicitly grants the caller's logon SID read and terminate
+// access at Medium integrity, so only the target's token can cause a denial.
+[[nodiscard]] int RunCallerProcess(const wchar_t* readyPath)
+{
+    std::wstring logonSid;
+    const DWORD sidError = ReadTokenLogonSid(logonSid);
+    if (sidError != ERROR_SUCCESS)
+    {
+        return static_cast<int>(sidError);
+    }
+    const std::wstring sddl =
+        L"D:P(A;;GA;;;SY)(A;;GA;;;OW)(A;;0x11;;;" + logonSid + L")S:(ML;;NWNR;;;ME)";
+    static_assert((PROCESS_VM_READ | PROCESS_TERMINATE) == 0x11);
+    PSECURITY_DESCRIPTOR descriptor = nullptr;
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl.c_str(), SDDL_REVISION_1, &descriptor, nullptr))
+    {
+        return static_cast<int>(GetLastError());
+    }
+    const BOOL set = SetKernelObjectSecurity(
+        GetCurrentProcess(), DACL_SECURITY_INFORMATION | LABEL_SECURITY_INFORMATION, descriptor);
+    const DWORD setError = set ? ERROR_SUCCESS : GetLastError();
+    LocalFree(descriptor);
+    if (setError != ERROR_SUCCESS)
+    {
+        return static_cast<int>(setError);
+    }
+    std::ofstream ready {std::filesystem::path(readyPath)};
+    ready << "ready\n";
+    ready.close();
+    if (!ready)
+    {
+        return ERROR_WRITE_FAULT;
+    }
+    // The test stops this process; the limit only covers an aborted run.
+    Sleep(300'000);
+    return ERROR_SUCCESS;
+}
+
 } // namespace
 
 int wmain(int argumentCount, wchar_t* arguments[])
 {
-    if ((argumentCount != 4 && argumentCount != 5 && argumentCount != 6) ||
-        (argumentCount == 6 && std::wstring_view(arguments[5]) != L"allow-caller-event"))
+    if (argumentCount == 3 && std::wstring_view(arguments[1]) == L"--caller-process")
+    {
+        return RunCallerProcess(arguments[2]);
+    }
+    // report, title, duration, [caller event, [allow-caller-access|deny-caller-access, caller PID]]
+    const std::wstring_view callerAccess(argumentCount == 7 ? arguments[5] : L"");
+    if ((argumentCount != 4 && argumentCount != 5 && argumentCount != 7) ||
+        (argumentCount == 7 && callerAccess != L"allow-caller-access" &&
+            callerAccess != L"deny-caller-access"))
     {
         return ERROR_INVALID_PARAMETER;
     }
@@ -202,7 +271,30 @@ int wmain(int argumentCount, wchar_t* arguments[])
     const DWORD openEventError = openedEvent != nullptr ? ERROR_SUCCESS : GetLastError();
     const bool appContainer = IsAppContainerProcess();
     const bool callerEventChecked = argumentCount >= 5;
-    const bool allowCallerEvent = argumentCount == 6;
+    const bool allowCallerEvent = callerAccess == L"allow-caller-access";
+    const DWORD callerProcessId =
+        argumentCount == 7 ? static_cast<DWORD>(wcstoul(arguments[6], nullptr, 10)) : 0;
+    const auto openCallerProcess = [&](DWORD access) -> DWORD
+    {
+        if (callerProcessId == 0)
+        {
+            return ERROR_ACCESS_DENIED;
+        }
+        const HANDLE process = OpenProcess(access, FALSE, callerProcessId);
+        if (process == nullptr)
+        {
+            return GetLastError();
+        }
+        CloseHandle(process);
+        return ERROR_SUCCESS;
+    };
+    const DWORD callerReadError = openCallerProcess(PROCESS_VM_READ);
+    const DWORD callerTerminateError = openCallerProcess(PROCESS_TERMINATE);
+    const DWORD expectedCallerProcessError = allowCallerEvent ? ERROR_SUCCESS : ERROR_ACCESS_DENIED;
+    const bool callerProcessAccessMatches = callerReadError == expectedCallerProcessError &&
+                                            callerTerminateError == expectedCallerProcessError;
+    DWORD integrityRid = 0;
+    const DWORD integrityError = ReadIntegrityRid(integrityRid);
     HANDLE callerEvent = callerEventChecked && !appContainer
                              ? OpenEventW(SYNCHRONIZE, FALSE, arguments[4])
                              : nullptr;
@@ -264,6 +356,7 @@ int wmain(int argumentCount, wchar_t* arguments[])
                          desktopError == ERROR_SUCCESS && logonSidError == ERROR_SUCCESS &&
                          mutexError == ERROR_SUCCESS && namedMutexError == ERROR_SUCCESS &&
                          globalEventsWork && callerEventError == expectedCallerEventError &&
+                         callerProcessAccessMatches && integrityError == ERROR_SUCCESS &&
                          window != nullptr;
     std::ofstream result(std::filesystem::path(arguments[1]), std::ios::binary | std::ios::trunc);
     if (!result)
@@ -288,6 +381,9 @@ int wmain(int argumentCount, wchar_t* arguments[])
     result << "openGlobalEventError=" << openEventError << '\n';
     result << "callerEventError=" << callerEventError << '\n';
     result << "callerEventChecked=" << (callerEventChecked ? "true" : "false") << '\n';
+    result << "callerProcessReadError=" << callerReadError << '\n';
+    result << "callerProcessTerminateError=" << callerTerminateError << '\n';
+    result << "tokenIntegrityRid=" << integrityRid << '\n';
     result << "windowCreated=" << (window != nullptr ? "true" : "false") << '\n';
     result << "windowError=" << windowError << '\n';
     result << "tokenAppContainer=" << (appContainer ? "true" : "false") << '\n';

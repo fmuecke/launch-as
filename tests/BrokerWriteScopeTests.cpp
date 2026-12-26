@@ -14,6 +14,7 @@
 #include <fstream>
 #include <iostream>
 #include <sddl.h>
+#include <string>
 #include <thread>
 #include <vector>
 #include <winioctl.h>
@@ -225,7 +226,8 @@ bool TestJunctionRace(
                  L"A junction was accepted as a scope root.") &&
              passed;
     UniqueHandle low;
-    passed = Expect(CreateBrokerLaunchToken(token, true, true, low) == ERROR_SUCCESS,
+    passed = Expect(CreateBrokerLaunchToken(token, TokenRestriction::FileAccess, true, low) ==
+                        ERROR_SUCCESS,
                  L"Could not create the junction race's Low token.") &&
              passed;
     if (low && ImpersonateLoggedOnUser(low.get()))
@@ -416,7 +418,8 @@ bool TestDeletedChild(HANDLE token, const std::filesystem::path& root, bool dire
                  L"A missing profile root was accepted.") &&
              passed;
     UniqueHandle low;
-    passed = Expect(CreateBrokerLaunchToken(token, true, true, low) == ERROR_SUCCESS,
+    passed = Expect(CreateBrokerLaunchToken(token, TokenRestriction::FileAccess, true, low) ==
+                        ERROR_SUCCESS,
                  L"Could not create the deletion regression's Low token.") &&
              passed;
     if (low && ImpersonateLoggedOnUser(low.get()))
@@ -542,9 +545,10 @@ bool TestWorkLimits(HANDLE token, const std::filesystem::path& root, PACL medium
                  L"Preparation failed at the exact object limit after previous rejections.") &&
              passed;
     UniqueHandle low;
-    passed = Expect(CreateBrokerLaunchToken(token, false, true, low) == ERROR_SUCCESS,
-                 L"Could not create the work-limit fixture's Low token.") &&
-             passed;
+    passed =
+        Expect(CreateBrokerLaunchToken(token, TokenRestriction::None, true, low) == ERROR_SUCCESS,
+            L"Could not create the work-limit fixture's Low token.") &&
+        passed;
     if (low && ImpersonateLoggedOnUser(low.get()))
     {
         passed =
@@ -560,6 +564,111 @@ bool TestWorkLimits(HANDLE token, const std::filesystem::path& root, PACL medium
         passed = false;
     }
     return passed;
+}
+// The shared logon SID must stop admitting the child to objects that grant only it, while the
+// desktop, theme, and session-directory grants that theming needs stay effective.
+bool TestCallerObjectRestriction(HANDLE token)
+{
+    std::vector<BYTE> user;
+    std::vector<BYTE> logon;
+    LocalAllocation<LPWSTR> userText;
+    LocalAllocation<LPWSTR> logonText;
+    DWORD sessionId = 0;
+    if (!Expect(QueryTokenInformation(token, TokenUser, user) == ERROR_SUCCESS &&
+                    QueryTokenInformation(token, TokenLogonSid, logon) == ERROR_SUCCESS &&
+                    reinterpret_cast<TOKEN_GROUPS*>(logon.data())->GroupCount == 1 &&
+                    ProcessIdToSessionId(GetCurrentProcessId(), &sessionId),
+            L"The caller-object test needs a token with a logon SID."))
+    {
+        return false;
+    }
+    PSID logonSid = reinterpret_cast<TOKEN_GROUPS*>(logon.data())->Groups[0].Sid;
+    if (!ConvertSidToStringSidW(
+            reinterpret_cast<TOKEN_USER*>(user.data())->User.Sid, userText.address()) ||
+        !ConvertSidToStringSidW(logonSid, logonText.address()))
+    {
+        return false;
+    }
+    const std::wstring logonAce = std::wstring(L"(A;;0x1;;;") + logonText.get() + L")";
+    const auto ace = [](const std::wstring& sid) { return L"(A;;0x1;;;" + sid + L")"; };
+    const struct
+    {
+        std::wstring dacl;
+        bool allowed;
+        const wchar_t* failure;
+    } cases[] {
+        {logonAce, false, L"A caller object granting only the logon SID was accessible."},
+        {logonAce + ace(L"S-1-5-12"), true, L"The desktop grant was not effective."},
+        {logonAce + ace(L"S-1-5-90-0"), true, L"The theme object grant was not effective."},
+        {logonAce + ace(L"S-1-5-90-0-" + std::to_wstring(sessionId)),
+            true,
+            L"The session directory grant was not effective."},
+        {ace(L"S-1-5-90-0"), false, L"A window manager grant alone admitted the child."},
+        {ace(userText.get()), true, L"The account lost access to its own objects."},
+    };
+    for (const bool lowIntegrity : {false, true})
+    {
+        UniqueHandle restricted;
+        const DWORD error = CreateBrokerLaunchToken(
+            token, TokenRestriction::CallerObjects, lowIntegrity, restricted);
+        if (error != ERROR_SUCCESS)
+        {
+            std::wcerr << L"Caller-object token error: " << error << L"\n";
+            return false;
+        }
+        HANDLE rawImpersonation = nullptr;
+        if (!Expect(ValidateCallerObjectRestriction(restricted.get(), logonSid) == ERROR_SUCCESS,
+                L"The caller-object restriction was not recognised.") ||
+            !DuplicateTokenEx(restricted.get(),
+                TOKEN_QUERY,
+                nullptr,
+                SecurityIdentification,
+                TokenImpersonation,
+                &rawImpersonation))
+        {
+            return false;
+        }
+        UniqueHandle impersonation(rawImpersonation);
+        for (const auto& item : cases)
+        {
+            LocalAllocation<PSECURITY_DESCRIPTOR> descriptor;
+            const std::wstring sddl = L"O:SYG:SYD:" + item.dacl;
+            if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                    sddl.c_str(), SDDL_REVISION_1, descriptor.address(), nullptr))
+            {
+                return false;
+            }
+            GENERIC_MAPPING mapping {1, 1, 1, 1};
+            PRIVILEGE_SET privileges {};
+            DWORD privilegeBytes = sizeof(privileges);
+            DWORD granted = 0;
+            BOOL allowed = FALSE;
+            // The implicit Medium no-write-up label must not decide the Low token's result.
+            mapping.GenericWrite = 0;
+            if (!AccessCheck(descriptor.get(),
+                    impersonation.get(),
+                    1,
+                    &mapping,
+                    &privileges,
+                    &privilegeBytes,
+                    &granted,
+                    &allowed) ||
+                !Expect((allowed != FALSE) == item.allowed, item.failure))
+            {
+                return false;
+            }
+        }
+    }
+    UniqueHandle unrestricted;
+    UniqueHandle fileRestricted;
+    return Expect(
+        CreateBrokerLaunchToken(token, TokenRestriction::None, false, unrestricted) ==
+                ERROR_SUCCESS &&
+            CreateBrokerLaunchToken(token, TokenRestriction::FileAccess, false, fileRestricted) ==
+                ERROR_SUCCESS &&
+            ValidateCallerObjectRestriction(unrestricted.get(), logonSid) == ERROR_ACCESS_DENIED &&
+            ValidateCallerObjectRestriction(fileRestricted.get(), logonSid) == ERROR_ACCESS_DENIED,
+        L"A token that can still use the logon SID passed validation.");
 }
 } // namespace
 
@@ -610,9 +719,10 @@ int wmain()
             UniqueHandle launchToken;
             std::vector<BYTE> integrity;
             std::vector<BYTE> restricted;
-            if (!Expect(
-                    CreateBrokerLaunchToken(
-                        token.get(), restrictAccess, lowIntegrity, launchToken) == ERROR_SUCCESS,
+            if (!Expect(CreateBrokerLaunchToken(token.get(),
+                            restrictAccess ? TokenRestriction::FileAccess : TokenRestriction::None,
+                            lowIntegrity,
+                            launchToken) == ERROR_SUCCESS,
                     L"Independent launch token creation failed.") ||
                 !Expect(
                     QueryTokenInformation(launchToken.get(), TokenIntegrityLevel, integrity) ==
@@ -637,6 +747,10 @@ int wmain()
                         reinterpret_cast<TOKEN_MANDATORY_LABEL*>(sourceIntegrity.data())->Label.Sid,
                         WinMediumLabelSid),
             L"Creating a Low token changed the source token integrity."))
+    {
+        return 1;
+    }
+    if (!TestCallerObjectRestriction(token.get()))
     {
         return 1;
     }
@@ -748,7 +862,8 @@ int wmain()
                  L"Ordinary case-insensitive scope paths were rejected.") &&
              passed;
     UniqueHandle low;
-    passed = Expect(CreateBrokerLaunchToken(token.get(), true, true, low) == ERROR_SUCCESS,
+    passed = Expect(CreateBrokerLaunchToken(token.get(), TokenRestriction::FileAccess, true, low) ==
+                        ERROR_SUCCESS,
                  L"Low write-restricted token creation failed.") &&
              passed;
     std::filesystem::create_directory(work / L"inherited");

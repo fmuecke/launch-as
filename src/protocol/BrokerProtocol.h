@@ -74,11 +74,18 @@ struct BrokerRequest
     bool allowContainerCreation = false;
     // Interactive only: explicitly allow sharing the authenticated caller's logon SID.
     bool shareLogonSid = false;
+    // With shareLogonSid only: skip the restricting SIDs that protect the caller's objects.
+    bool allowCallerAccess = false;
     AppContainerOptions appContainer;
     std::vector<std::wstring> arguments;
     std::wstring workingDirectory;
     ConsoleRequest console;
     InteractiveLaunchRequest interactive;
+
+    [[nodiscard]] bool RestrictsCallerObjects() const noexcept
+    {
+        return shareLogonSid && !appContainer.enabled && !allowCallerAccess;
+    }
 };
 
 enum class InteractiveLeaseOperation
@@ -124,7 +131,8 @@ enum class ParseResult
     std::wstring_view profileId, std::span<const std::wstring> arguments,
     std::wstring_view workingDirectory, std::wstring_view leasePipe, std::wstring_view nonce,
     std::string& request, bool restrictAccess = false, bool lowIntegrity = false, bool log = false,
-    const AppContainerOptions& appContainer = {}, bool shareLogonSid = false);
+    const AppContainerOptions& appContainer = {}, bool shareLogonSid = false,
+    bool allowCallerAccess = false);
 [[nodiscard]] std::string BuildErrorResponse(std::wstring_view requestId,
     std::string_view reasonCode, DWORD win32Error, std::wstring_view detail = {});
 [[nodiscard]] std::string BuildSuccessResponse(

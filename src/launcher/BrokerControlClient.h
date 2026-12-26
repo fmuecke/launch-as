@@ -43,7 +43,7 @@ class BrokerControlConnection final
     std::wstring_view leasePipe, std::wstring_view nonce, BrokerControlConnection& connection,
     DWORD& processId, bool restrictAccess = false, bool lowIntegrity = false, bool log = false,
     const AppContainerOptions& appContainer = {}, bool shareLogonSid = false,
-    std::wstring* appContainerSid = nullptr);
+    std::wstring* appContainerSid = nullptr, bool allowCallerAccess = false);
 // Requires a completion response from the broker after it finishes the shared-SID session.
 [[nodiscard]] DWORD WaitForBrokerInteractiveExit(BrokerControlConnection& connection);
 [[nodiscard]] DWORD LaunchBrokerConsole(std::wstring_view profileId,

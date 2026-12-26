@@ -28,6 +28,8 @@ $callerLogonSid = (& whoami /logonid | Select-Object -Last 1).Trim()
 $callerEventName = 'Local\launch-as-appearance-' + [guid]::NewGuid().ToString('N')
 $callerEvent = [Threading.EventWaitHandle]::new(
     $false, [Threading.EventResetMode]::ManualReset, $callerEventName)
+$callerProcess = $null
+$callerProcessReadyPath = Join-Path $ReportRoot ('caller-process-' + [guid]::NewGuid().ToString('N') + '.txt')
 $process = $null
 $installed = $false
 $created = $false
@@ -52,8 +54,19 @@ try {
     & icacls.exe $ReportRoot /grant "*${targetSid}:(OI)(CI)M" | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'Appearance report access grant failed.' }
 
-    $arguments = '--mode interactive --share-logon-sid --user {0} --working-directory "{1}" -- "{2}" "{3}" "{4}" 15000 "{5}" allow-caller-event' -f `
-        $account, $BinaryDirectory, $probe, $reportPath, $windowTitle, $callerEventName
+    $callerProcess = Start-Process -FilePath $probe -WindowStyle Hidden -PassThru `
+        -ArgumentList @('--caller-process', ('"{0}"' -f $callerProcessReadyPath))
+    $callerProcessDeadline = [DateTime]::UtcNow.AddSeconds(10)
+    while (-not (Test-Path -LiteralPath $callerProcessReadyPath) -and -not $callerProcess.HasExited -and
+        [DateTime]::UtcNow -lt $callerProcessDeadline) {
+        Start-Sleep -Milliseconds 50
+    }
+    if ($callerProcess.HasExited -or -not (Test-Path -LiteralPath $callerProcessReadyPath)) {
+        throw 'The controlled caller process did not start.'
+    }
+
+    $arguments = '--mode interactive --share-logon-sid --user {0} --working-directory "{1}" -- "{2}" "{3}" "{4}" 15000 "{5}" deny-caller-access {6}' -f `
+        $account, $BinaryDirectory, $probe, $reportPath, $windowTitle, $callerEventName, $callerProcess.Id
     @('@echo off', ('"{0}" {1}' -f $launcher, $arguments),
         'set "launcherExitCode=%ERRORLEVEL%"',
         ('> "{0}" echo %launcherExitCode%' -f $exitCodePath),
@@ -74,7 +87,8 @@ try {
     }
     $targetReport = Get-Content -LiteralPath $reportPath -Raw
     foreach ($line in @('probeSucceeded=true', 'windowThemed=true', 'tokenAppContainer=false',
-            'callerEventError=0', "tokenLogonSid=$callerLogonSid")) {
+            'callerEventError=5',
+            'callerProcessReadError=5', 'callerProcessTerminateError=5', 'tokenIntegrityRid=8192', "tokenLogonSid=$callerLogonSid")) {
         if ($targetReport -notmatch ('(?m)^{0}\s*$' -f [regex]::Escape($line))) {
             throw "Appearance target is missing $line.`n$targetReport"
         }
@@ -148,6 +162,10 @@ finally {
             $null = $process.WaitForExit(5000)
         }
     }
+    if ($null -ne $callerProcess -and -not $callerProcess.HasExited) {
+        Stop-Process -Id $callerProcess.Id -Force -ErrorAction SilentlyContinue
+    }
+    Remove-Item -LiteralPath $callerProcessReadyPath -Force -ErrorAction SilentlyContinue
     $callerEvent.Dispose()
     try {
         if ($created) {

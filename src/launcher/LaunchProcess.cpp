@@ -57,7 +57,8 @@ void ReportInteractiveLaunchError(
     else if (launchError == ERROR_BUSY)
     {
         std::wcerr << L"The broker session limit has been reached. Wait for a session to "
-                      L"finish before starting another.\n";
+                      L"finish before starting another. Sessions of one account cannot mix "
+                      L"--restrict-access or --allow-caller-access with other access modes.\n";
     }
     else
     {
@@ -66,8 +67,9 @@ void ReportInteractiveLaunchError(
     }
 }
 
-// Shared-SID targets need no desktop lease; confinement is optional only with the explicit
-// --share-logon-sid opt-in. The broker acknowledges completion after session teardown.
+// Shared-SID targets need no desktop lease. Without an AppContainer the broker restricts the
+// token unless --allow-caller-access opts out. The broker acknowledges completion after session
+// teardown.
 ExitCode RunBrokerSharedLogonSid(const AccountIdentity& account, const Options& options,
     std::span<const std::wstring> arguments, const std::filesystem::path& workspace,
     const std::wstring& leasePipe, const std::wstring& nonce)
@@ -83,9 +85,9 @@ ExitCode RunBrokerSharedLogonSid(const AccountIdentity& account, const Options& 
     std::vector<BYTE> accountSid(sidBytes, sidBytes + GetLengthSid(rawAccountSid));
     LocalFree(rawAccountSid);
 
-    if (options.shareLogonSid && !options.appContainer.enabled)
+    if (options.allowCallerAccess)
     {
-        std::wcerr << L"Warning: --share-logon-sid exposes caller processes and named objects, "
+        std::wcerr << L"Warning: --allow-caller-access exposes caller processes and named objects, "
                       L"including memory reads and termination where their ACLs allow. "
                       L"Confine untrusted workloads separately (AppContainer or validated MXC); "
                       L"--restrict-access and --low-integrity do not restore this separation.\n";
@@ -106,7 +108,8 @@ ExitCode RunBrokerSharedLogonSid(const AccountIdentity& account, const Options& 
         options.log,
         options.appContainer,
         options.shareLogonSid,
-        &appContainerSid);
+        &appContainerSid,
+        options.allowCallerAccess);
     if (launchError != ERROR_SUCCESS)
     {
         ReportInteractiveLaunchError(launchError, workspace.native(), options);

@@ -383,7 +383,8 @@ int wmain()
         return 1;
     }
     UniqueHandle restricted;
-    const DWORD tokenError = CreateBrokerLaunchToken(token.get(), true, false, restricted);
+    const DWORD tokenError =
+        CreateBrokerLaunchToken(token.get(), TokenRestriction::FileAccess, false, restricted);
     if (!Expect(tokenError == ERROR_SUCCESS, L"Could not create a read-restricted launch token."))
     {
         std::wcerr << L"Token error: " << tokenError << L"\n";

@@ -94,9 +94,12 @@ feasibility probe does not replace installed-service acceptance.
 The interactive target also checks named mutex creation, global event creation/opening, and
 denied access to a controlled caller-owned event. ACL probes verify the exact non-inheritable
 named-object directory grant, its removal, and preservation of overlapping leases.
-The shared-SID opt-in cases additionally verify the shared caller logon SID without AppContainer,
-access to a caller event explicitly granting its logon SID, the CLI security warning and completion, with and without
-`--allow-container-creation`. The interactive AppContainer case also repeats with explicit
+The shared-SID opt-in cases additionally verify the shared caller logon SID without AppContainer.
+A controlled caller event and process explicitly grant the caller's logon SID. By default, and with
+`--low-integrity`, the target must be denied both; with `--allow-caller-access` it must open both
+and the CLI must warn. Each case also checks the target's integrity level. Overlapping
+the two kinds of session must be rejected. The desktop-owner appearance test runs the default mode
+and asserts native theming together with those denials. The interactive AppContainer case also repeats with explicit
 `--share-logon-sid` and must still deny that caller event. These synthetic-caller cases do not
 assert native theming or visible border colour; they require a desktop-owner run for that evidence.
 The synthetic caller receives temporary coordinator access to the session's named-object

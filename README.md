@@ -143,19 +143,26 @@ misplaced caption buttons; window contents still scale correctly. Use an interac
 below, or explicitly opt into sharing the caller's logon SID for themed windows.
 
 `--mode interactive --share-logon-sid` enables native theming and automatic orange window borders
-without requiring an AppContainer. It can combine with `--allow-container-creation`,
-`--restrict-access` and `--low-integrity`; it is rejected in console mode. Shared-SID launches
-need no desktop or named-object directory lease: they already have the caller's access to those
-objects. Theming requires the caller to be the desktop's signed-in user. Border colouring is
+without requiring an AppContainer. It can combine with `--low-integrity`; it is rejected in console
+mode. Shared-SID launches need no desktop or named-object directory lease. Theming requires the caller to be the desktop's signed-in user. Border colouring is
 best effort and a visual aid, not a security boundary.
 
-**Security:** `--share-logon-sid` also authorizes access wherever an object's ACL grants the caller's
-logon SID. Earlier probes demonstrated caller-process memory reads and termination, plus read/write
+The child runs with a restricted token that keeps the shared SID for theming, but denies objects that
+admit the child only through that SID, such as the caller's processes, events, and sections.
+Programs with their own sandbox may not start under this token: VS Code needs `--no-sandbox`.
+
+`--share-logon-sid --allow-caller-access` removes that restriction. It is required to combine
+`--share-logon-sid` with `--restrict-access` or `--allow-container-creation`, and is rejected with
+an AppContainer. One account cannot run restricted and unrestricted shared-SID sessions at the same
+time, because same-account processes can control each other.
+
+**Security:** `--allow-caller-access` authorizes access wherever an object's ACL grants the caller's
+logon SID. Probes demonstrated caller-process memory reads and termination, plus read/write
 access to caller-owned named objects at Medium integrity. `--restrict-access` and `--low-integrity`
 do not restore that separation. Mitigate this separately for untrusted workloads, for example by
 confining them in an AppContainer or an MXC configuration validated for that workload. Merely using
 `--allow-container-creation` or starting a container later leaves the initial process and any
-unconfined children with the shared SID's access. MXC confinement must be verified separately;
+unconfined children with that access. MXC confinement must be verified separately;
 this flag neither creates nor verifies it. Interactive `--appcontainer-experimental` already shares
 the logon SID and still requires the broker to verify AppContainer confinement, including when
 `--share-logon-sid` is also specified.
@@ -197,7 +204,8 @@ The theming, isolation and clipboard results are measured in the
 The child can create named objects or subdirectories there, potentially squatting on predictable
 names to spoof IPC or deny service to other applications. The directory grant is non-inheritable
 and leaves existing object ACLs unchanged; default interactive launches retain an independent
-logon SID. The shared-SID modes described above instead inherit the caller SID's object access.
+logon SID. `--share-logon-sid` can also create named objects there without a lease, and with
+`--allow-caller-access` inherits the caller SID's object access.
 Use console mode or a separate RDP, Windows Sandbox, or VM session when this shared access is
 unacceptable. Removing the lease does not revoke handles already opened or delete objects kept
 alive by other processes.

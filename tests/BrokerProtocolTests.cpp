@@ -550,20 +550,71 @@ int wmain()
                         true) &&
                         launch_as::broker::ParseBrokerRequest(sharedRequest, request) ==
                             launch_as::broker::ParseResult::Success &&
-                        request.shareLogonSid && request.appContainer.enabled == contained,
+                        request.shareLogonSid && request.appContainer.enabled == contained &&
+                        request.RestrictsCallerObjects() == !contained,
                 L"Shared logon SID did not round-trip independently of AppContainer."))
+            return 1;
+    }
+    for (const bool restrictAccess : {false, true})
+    {
+        const auto build = [&](bool share, bool allowCallerAccess, bool contained)
+        {
+            std::string built;
+            return launch_as::broker::BuildInteractiveLaunchRequest(
+                       L"123e4567-e89b-12d3-a456-426614174000",
+                       L"LaunchAsUser",
+                       scopeArguments,
+                       L"C:\\repo",
+                       L"\\\\.\\pipe\\launch-as-interactive-123e4567e89b12d3a456426614174000",
+                       InteractiveLeaseNonce,
+                       built,
+                       restrictAccess,
+                       false,
+                       false,
+                       contained ? interactiveContainer : launch_as::AppContainerOptions {},
+                       share,
+                       allowCallerAccess)
+                       ? built
+                       : std::string();
+        };
+        if (!Expect(launch_as::broker::ParseBrokerRequest(build(true, true, false), request) ==
+                            launch_as::broker::ParseResult::Success &&
+                        request.allowCallerAccess && !request.RestrictsCallerObjects() &&
+                        request.restrictAccess == restrictAccess,
+                L"Caller access did not round-trip.") ||
+            !Expect(build(false, true, false).empty() && build(true, true, true).empty() &&
+                        build(true, false, false).empty() == restrictAccess,
+                L"An invalid shared logon SID combination was encoded."))
+            return 1;
+    }
+    for (const auto* fields :
+        {R"(,"allowCallerAccess":true)",
+            R"(,"shareLogonSid":false,"allowCallerAccess":true)",
+            R"(,"shareLogonSid":true,"allowCallerAccess":true,"appContainer":true)",
+            R"(,"shareLogonSid":true,"restrictAccess":true)",
+            R"(,"shareLogonSid":true,"allowCallerAccess":1)",
+            R"(,"shareLogonSid":true,"allowCallerAccess":true,"allowCallerAccess":true)"})
+    {
+        std::string invalid(InteractiveRequest);
+        invalid.insert(invalid.rfind('}'), fields);
+        if (!Expect(launch_as::broker::ParseBrokerRequest(invalid, request) ==
+                        launch_as::broker::ParseResult::InvalidRequest,
+                L"An invalid caller access request was accepted."))
             return 1;
     }
     for (const auto* original : {ValidRequest, ListRequest, ForgetRequest})
     {
         for (const auto* value : {"true", "false"})
         {
-            std::string invalid(original);
-            invalid.insert(invalid.rfind('}'), std::string(",\"shareLogonSid\":") + value);
-            if (!Expect(launch_as::broker::ParseBrokerRequest(invalid, request) ==
-                            launch_as::broker::ParseResult::InvalidRequest,
-                    L"Shared logon SID field was accepted outside interactive launch."))
-                return 1;
+            for (const auto* field : {"shareLogonSid", "allowCallerAccess"})
+            {
+                std::string invalid(original);
+                invalid.insert(invalid.rfind('}'), std::string(",\"") + field + "\":" + value);
+                if (!Expect(launch_as::broker::ParseBrokerRequest(invalid, request) ==
+                                launch_as::broker::ParseResult::InvalidRequest,
+                        L"A shared logon SID field was accepted outside interactive launch."))
+                    return 1;
+            }
         }
     }
     for (const auto* fields :

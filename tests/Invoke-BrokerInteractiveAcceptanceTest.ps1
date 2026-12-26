@@ -59,6 +59,8 @@ $aclLeaseContainerReportPath = Join-Path $reportDirectory 'acl-lease-container.t
 $callerLogonSid = (& whoami /logonid | Select-Object -Last 1).Trim()
 $callerSessionId = (Get-Process -Id $PID).SessionId
 $launcherProcess = $null
+$callerProcess = $null
+$callerProcessReadyPath = Join-Path $reportDirectory ('caller-process-' + [guid]::NewGuid().ToString('N') + '.txt')
 $callerEventName = 'Local\launch-as-caller-event-' + [guid]::NewGuid().ToString('N')
 $callerEvent = [Threading.EventWaitHandle]::new(
     $false, [Threading.EventResetMode]::ManualReset, $callerEventName)
@@ -75,19 +77,29 @@ $callerEvent.SetAccessControl($callerEventAcl)
 # An AppContainer target shares the caller's logon SID for theming; the container must still
 # deny the controlled caller event.
 function Invoke-InteractiveTarget(
-    [string] $Name, [string[]] $LauncherOptions, [bool] $Container, [bool] $SharedLogonSid = $false) {
-    $reportPath = Join-Path $reportDirectory "$Name-target.txt"
+    [string] $Name, [string[]] $LauncherOptions, [bool] $Container, [bool] $SharedLogonSid = $false,
+    [string[]] $ConflictingOptions = @()) {
+    $workspace = $reportDirectory
+    if ($LauncherOptions -contains '--low-integrity') {
+        # Labelling the workspace Low needs full control, unlike the shared report directory.
+        $workspace = Join-Path $reportDirectory "$Name-workspace"
+        [IO.Directory]::CreateDirectory($workspace) | Out-Null
+        & icacls.exe $workspace /grant "${Account}:(OI)(CI)F" /Q | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'Could not grant the Low workspace to the account.' }
+    }
+    $reportPath = Join-Path $workspace "$Name-target.txt"
     $stdoutPath = Join-Path $reportDirectory "$Name-launcher.stdout.txt"
     $stderrPath = Join-Path $reportDirectory "$Name-launcher.stderr.txt"
     $exitCodePath = Join-Path $reportDirectory "$Name-launcher.exit-code.txt"
     $wrapperPath = Join-Path $reportDirectory "$Name-launch-interactive.cmd"
     $windowTitle = "launch-as-interactive-acceptance-$Name-" + [guid]::NewGuid().ToString('N')
-    $allowCallerEvent = if ($SharedLogonSid -and -not $Container) { 'allow-caller-event' } else { '' }
+    $callerAccess = $LauncherOptions -contains '--allow-caller-access'
+    $callerAccessArgument = if ($callerAccess) { 'allow-caller-access' } else { 'deny-caller-access' }
     @(
         '@echo off'
-        ('"{0}" --mode interactive {1} --user "{2}" --working-directory "{3}" -- "{4}" "{5}" "{6}" 4000 "{7}" {8}' -f `
-                $launcher.Path, ($LauncherOptions -join ' '), $Account, $reportDirectory, $probe.Path,
-            $reportPath, $windowTitle, $callerEventName, $allowCallerEvent)
+        ('"{0}" --mode interactive {1} --user "{2}" --working-directory "{3}" -- "{4}" "{5}" "{6}" 4000 "{7}" {8} {9}' -f `
+                $launcher.Path, ($LauncherOptions -join ' '), $Account, $workspace, $probe.Path,
+            $reportPath, $windowTitle, $callerEventName, $callerAccessArgument, $callerProcess.Id)
         'set "launcherExitCode=%ERRORLEVEL%"'
         ('> "{0}" echo %launcherExitCode%' -f $exitCodePath)
         'exit /b %launcherExitCode%'
@@ -122,10 +134,20 @@ function Invoke-InteractiveTarget(
     if ((Get-TargetValue 'probeSucceeded') -ne 'true') {
         throw "The installed $Name interactive target reported failure.`n$targetReport"
     }
-    $expectedCallerEventError = if ($SharedLogonSid -and -not $Container) { '0' } else { '5' }
+    $expectedCallerEventError = if ($callerAccess) { '0' } else { '5' }
     if ((Get-TargetValue 'callerEventChecked') -ne 'true' -or
         (Get-TargetValue 'callerEventError') -ne $expectedCallerEventError) {
         throw "The $Name interactive target has unexpected caller-event access.`n$targetReport"
+    }
+    $expectedCallerProcessError = if ($callerAccess) { '0' } else { '5' }
+    if ((Get-TargetValue 'callerProcessReadError') -ne $expectedCallerProcessError -or
+        (Get-TargetValue 'callerProcessTerminateError') -ne $expectedCallerProcessError) {
+        throw "The $Name interactive target has unexpected caller-process access.`n$targetReport"
+    }
+    # AppContainer tokens are Low too.
+    $expectedIntegrityRid = if ($Container -or $LauncherOptions -contains '--low-integrity') { '4096' } else { '8192' }
+    if ((Get-TargetValue 'tokenIntegrityRid') -ne $expectedIntegrityRid) {
+        throw "The $Name interactive target does not have integrity $expectedIntegrityRid.`n$targetReport"
     }
     if ([int](Get-TargetValue 'processSessionId') -ne $callerSessionId -or
         (Get-TargetValue 'processWindowStation') -ne 'WinSta0' -or
@@ -146,9 +168,10 @@ function Invoke-InteractiveTarget(
             (Get-TargetValue 'tokenAppContainer') -ne 'false') {
             throw "The shared-SID target must share the caller logon SID without becoming an AppContainer.`n$targetReport"
         }
-        $warning = Get-Content -LiteralPath $stderrPath -Raw
-        if ($warning -notmatch 'Warning: --share-logon-sid exposes caller processes and named objects') {
-            throw 'The shared-SID launcher did not warn about caller-object access.'
+        $warned = [string](Get-Content -LiteralPath $stderrPath -Raw) -match
+            'Warning: --allow-caller-access exposes caller processes and named objects'
+        if ($warned -ne $callerAccess) {
+            throw "Unexpected caller-access warning state for $Name (warned: $warned)."
         }
     }
     elseif ($targetLogonSid -notmatch '^S-1-5-5-\d+-\d+$' -or
@@ -159,6 +182,17 @@ function Invoke-InteractiveTarget(
     $visibleWindow = Get-Process | Where-Object { $_.MainWindowTitle -eq $windowTitle }
     if ($null -eq $visibleWindow) {
         throw "The installed $Name interactive target did not expose its expected shared-desktop window."
+    }
+    if ($ConflictingOptions.Count -ne 0) {
+        $conflictPath = Join-Path $reportDirectory "$Name-conflict.stderr.txt"
+        $conflict = Start-Process -FilePath $launcher.Path -NoNewWindow -Wait -PassThru `
+            -RedirectStandardError $conflictPath -ArgumentList (@('--mode', 'interactive') +
+                $ConflictingOptions + @('--user', $Account, '--working-directory',
+                    ('"{0}"' -f $reportDirectory), '--', "$env:SystemRoot\System32\whoami.exe"))
+        if ($conflict.ExitCode -eq 0 -or [string](Get-Content -LiteralPath $conflictPath -Raw) -notmatch
+            'cannot mix') {
+            throw "A session with $ConflictingOptions was admitted next to $Name."
+        }
     }
 
     if (-not $launcherProcess.WaitForExit(15000)) {
@@ -180,6 +214,16 @@ function Invoke-InteractiveTarget(
 }
 
 try {
+    $callerProcess = Start-Process -FilePath $probe.Path -WindowStyle Hidden -PassThru `
+        -ArgumentList @('--caller-process', ('"{0}"' -f $callerProcessReadyPath))
+    $callerProcessDeadline = [DateTime]::UtcNow.AddSeconds(10)
+    while (-not (Test-Path -LiteralPath $callerProcessReadyPath) -and -not $callerProcess.HasExited -and
+        [DateTime]::UtcNow -lt $callerProcessDeadline) {
+        Start-Sleep -Milliseconds 50
+    }
+    if ($callerProcess.HasExited -or -not (Test-Path -LiteralPath $callerProcessReadyPath)) {
+        throw 'The controlled caller process did not start.'
+    }
     if ($AppContainer) {
         Invoke-InteractiveTarget -Name 'appcontainer' -LauncherOptions @('--appcontainer-experimental') -Container $true
         Invoke-InteractiveTarget -Name 'appcontainer-explicit-share' -LauncherOptions @('--appcontainer-experimental', '--share-logon-sid') -Container $true -SharedLogonSid $true
@@ -220,16 +264,20 @@ try {
 
     Invoke-InteractiveTarget -Name 'shared-desktop' -LauncherOptions @() -Container $false
     Write-Host 'Installed interactive launch passed: caller session, WinSta0\Default, independent logon SID, visible window, and lease release.'
-    Invoke-InteractiveTarget -Name 'shared-logon-sid' -LauncherOptions @('--share-logon-sid') -Container $false -SharedLogonSid $true
-    Invoke-InteractiveTarget -Name 'shared-logon-sid-container-creation' -LauncherOptions @('--share-logon-sid', '--allow-container-creation') -Container $false -SharedLogonSid $true
-    Write-Host 'Installed shared-logon-SID launch passed: shared identity, no AppContainer, caller-event access, security warning, and completion with/without container creation.'
+    Invoke-InteractiveTarget -Name 'shared-logon-sid' -LauncherOptions @('--share-logon-sid') -Container $false -SharedLogonSid $true -ConflictingOptions @('--share-logon-sid', '--allow-caller-access')
+    Invoke-InteractiveTarget -Name 'shared-logon-sid-low' -LauncherOptions @('--share-logon-sid', '--low-integrity') -Container $false -SharedLogonSid $true
+    Invoke-InteractiveTarget -Name 'shared-logon-sid-caller-access' -LauncherOptions @('--share-logon-sid', '--allow-caller-access', '--allow-container-creation') -Container $false -SharedLogonSid $true -ConflictingOptions @('--share-logon-sid')
+    Write-Host 'Installed shared-logon-SID launch passed: shared identity, denied caller event and process, explicit caller access with its warning, and mixed-session rejection.'
 }
 finally {
     if ($null -ne $launcherProcess -and -not $launcherProcess.HasExited) {
         Stop-Process -Id $launcherProcess.Id -Force -ErrorAction SilentlyContinue
     }
+    if ($null -ne $callerProcess -and -not $callerProcess.HasExited) {
+        Stop-Process -Id $callerProcess.Id -Force -ErrorAction SilentlyContinue
+    }
     $callerEvent.Dispose()
-    Get-ChildItem -LiteralPath $reportDirectory -Filter '*.txt' -File -ErrorAction SilentlyContinue |
+    Get-ChildItem -LiteralPath $reportDirectory -Filter '*.txt' -File -Recurse -ErrorAction SilentlyContinue |
         ForEach-Object {
             Write-Host $_.Name
             Get-Content -LiteralPath $_.FullName | Write-Host

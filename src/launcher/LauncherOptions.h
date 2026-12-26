@@ -34,6 +34,7 @@ struct Options
     bool log = false;
     bool allowContainerCreation = false;
     bool shareLogonSid = false;
+    bool allowCallerAccess = false;
     AppContainerOptions appContainer;
 };
 

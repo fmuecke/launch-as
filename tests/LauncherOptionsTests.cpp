@@ -51,16 +51,78 @@ int wmain()
         L"interactive",
         L"--user",
         L"LaunchAsUser",
-        L"--allow-container-creation",
         L"--",
         L"C:\\Windows\\System32\\cmd.exe"
     });
-    if (!Expect(sharedLogon && sharedLogon->shareLogonSid && sharedLogon->allowContainerCreation &&
+    if (!Expect(sharedLogon && sharedLogon->shareLogonSid && !sharedLogon->allowCallerAccess &&
                     !sharedLogon->appContainer.enabled,
-            L"Interactive shared logon SID with container creation was rejected."))
+            L"Shared logon SID must not allow caller access by default."))
         return 1;
     for (const auto* companion :
-        {L"--appcontainer-experimental", L"--restrict-access", L"--low-integrity"})
+        {L"--restrict-access", L"--low-integrity", L"--allow-container-creation"})
+    {
+        const auto exposed = Parse(std::array {
+            L"launch-as.exe",
+            L"--mode",
+            L"interactive",
+            L"--share-logon-sid",
+            L"--allow-caller-access",
+            companion,
+            L"--user",
+            L"LaunchAsUser",
+            L"--",
+            L"C:\\Windows\\System32\\cmd.exe"
+        });
+        if (!Expect(exposed && exposed->shareLogonSid && exposed->allowCallerAccess,
+                L"Caller access rejected a supported companion flag."))
+            return 1;
+    }
+    for (const auto* companion : {L"--restrict-access", L"--allow-container-creation"})
+    {
+        if (!Expect(!Parse(std::array {
+                        L"launch-as.exe",
+                        L"--mode",
+                        L"interactive",
+                        L"--share-logon-sid",
+                        companion,
+                        L"--user",
+                        L"LaunchAsUser",
+                        L"--",
+                        L"C:\\Windows\\System32\\cmd.exe"
+                    }),
+                L"A flag that conflicts with the caller-object restriction was accepted."))
+            return 1;
+    }
+    for (const auto* companion : {L"--appcontainer-experimental", L"--allow-caller-access"})
+    {
+        if (!Expect(!Parse(std::array {
+                        L"launch-as.exe",
+                        L"--mode",
+                        L"interactive",
+                        L"--share-logon-sid",
+                        L"--allow-caller-access",
+                        companion,
+                        L"--user",
+                        L"LaunchAsUser",
+                        L"--",
+                        L"C:\\Windows\\System32\\cmd.exe"
+                    }),
+                L"Caller access was accepted twice or with an AppContainer."))
+            return 1;
+    }
+    if (!Expect(!Parse(std::array {
+                    L"launch-as.exe",
+                    L"--mode",
+                    L"interactive",
+                    L"--allow-caller-access",
+                    L"--user",
+                    L"LaunchAsUser",
+                    L"--",
+                    L"C:\\Windows\\System32\\cmd.exe"
+                }),
+            L"Caller access was accepted without a shared logon SID."))
+        return 1;
+    for (const auto* companion : {L"--appcontainer-experimental", L"--low-integrity"})
     {
         const auto shared = Parse(std::array {
             L"launch-as.exe",

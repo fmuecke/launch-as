@@ -863,8 +863,12 @@ DWORD BrokerChildProcess::CreateSuspendedInJob(HANDLE token, std::wstring_view a
     const std::wstring& directory, BOOL inheritHandles, DWORD creationFlags,
     STARTUPINFOW& startupInfo, bool lowIntegrity, BrokerReadScope* readScope,
     const AppContainerOptions& appContainer, std::wstring* preparationContext,
-    bool confineInAppContainer)
+    bool confineInAppContainer, bool restrictCallerObjects)
 {
+    if (restrictCallerObjects && (readScope != nullptr || appContainer.enabled))
+    {
+        return ERROR_INVALID_PARAMETER;
+    }
     if (confineInAppContainer &&
         (!appContainer.enabled || (creationFlags & EXTENDED_STARTUPINFO_PRESENT) != 0))
     {
@@ -886,10 +890,14 @@ DWORD BrokerChildProcess::CreateSuspendedInJob(HANDLE token, std::wstring_view a
         return environmentError;
     }
     UniqueHandle scopedToken;
-    if (lowIntegrity || readScope != nullptr)
+    if (lowIntegrity || readScope != nullptr || restrictCallerObjects)
     {
+        const TokenRestriction restriction = readScope != nullptr ? TokenRestriction::FileAccess
+                                             : restrictCallerObjects
+                                                 ? TokenRestriction::CallerObjects
+                                                 : TokenRestriction::None;
         const DWORD tokenError =
-            CreateBrokerLaunchToken(token, readScope != nullptr, lowIntegrity, scopedToken);
+            CreateBrokerLaunchToken(token, restriction, lowIntegrity, scopedToken);
         if (tokenError != ERROR_SUCCESS)
         {
             return tokenError;
@@ -1134,7 +1142,8 @@ DWORD LaunchBrokerInteractiveProcess(HANDLE token, std::wstring_view accountName
     DWORD targetSessionId, std::wstring_view leasePipeName, std::wstring_view leaseNonce,
     const std::vector<BYTE>& callerLogonSid, BrokerChildProcess& child,
     InteractiveDesktopLeaseConnection& lease, bool lowIntegrity, BrokerReadScope* readScope,
-    const AppContainerOptions& appContainer, bool shareLogonSid, std::wstring* appContainerSid)
+    const AppContainerOptions& appContainer, bool shareLogonSid, std::wstring* appContainerSid,
+    bool allowCallerAccess)
 {
     child.Reset();
     lease.Reset();
@@ -1153,8 +1162,15 @@ DWORD LaunchBrokerInteractiveProcess(HANDLE token, std::wstring_view accountName
         return ERROR_INVALID_PARAMETER;
     }
     // Sharing enables theming and already provides the caller's desktop/directory access.
-    // Outside an AppContainer this deliberately also exposes caller processes and objects.
+    // Outside an AppContainer, restricting SIDs keep caller processes and objects out of reach
+    // unless the request explicitly allows that access.
     const bool sharesCallerLogonSid = appContainer.enabled || shareLogonSid;
+    const bool restrictCallerObjects = shareLogonSid && !appContainer.enabled && !allowCallerAccess;
+    if ((allowCallerAccess && (!shareLogonSid || appContainer.enabled)) ||
+        (restrictCallerObjects && readScope != nullptr))
+    {
+        return ERROR_INVALID_PARAMETER;
+    }
     std::wstring directory;
     std::vector<UniqueHandle> workspacePath;
     const DWORD workingDirectoryError = ResolveBrokerWorkingDirectory(
@@ -1235,7 +1251,8 @@ DWORD LaunchBrokerInteractiveProcess(HANDLE token, std::wstring_view accountName
         readScope,
         appContainer,
         nullptr,
-        appContainer.enabled);
+        appContainer.enabled,
+        restrictCallerObjects);
     if (processError != ERROR_SUCCESS)
     {
         child.Reset();
@@ -1278,12 +1295,18 @@ DWORD LaunchBrokerInteractiveProcess(HANDLE token, std::wstring_view accountName
                                     launchedLogonSid.data()) != FALSE
                               : EqualSid(const_cast<BYTE*>(callerLogonSid.data()),
                                     launchedLogonSid.data()) == FALSE);
-    if (!identityMatches || launchedSessionError != ERROR_SUCCESS ||
-        returnedBytes != sizeof(launchedSessionId) || launchedSessionId != targetSessionId)
+    const DWORD restrictionError = restrictCallerObjects
+                                       ? ValidateCallerObjectRestriction(childToken.get(),
+                                             const_cast<BYTE*>(callerLogonSid.data()))
+                                       : ERROR_SUCCESS;
+    if (!identityMatches || restrictionError != ERROR_SUCCESS ||
+        launchedSessionError != ERROR_SUCCESS || returnedBytes != sizeof(launchedSessionId) ||
+        launchedSessionId != targetSessionId)
     {
         child.TerminateAndWaitForExitConfirmed();
         const DWORD validationError = launchedLogonSidError != ERROR_SUCCESS ? launchedLogonSidError
                                       : launchedSessionError != ERROR_SUCCESS ? launchedSessionError
+                                      : restrictionError != ERROR_SUCCESS     ? restrictionError
                                                                               : ERROR_ACCESS_DENIED;
         return releaseAfterFailure(validationError);
     }

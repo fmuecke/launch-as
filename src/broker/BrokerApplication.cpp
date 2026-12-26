@@ -59,6 +59,7 @@ void AuditRequest(BrokerAuditEvent event, WORD type, const BrokerRequest& reques
         L"restrictAccess=" + std::wstring(request.restrictAccess ? L"true" : L"false"),
         L"lowIntegrity=" + std::wstring(request.lowIntegrity ? L"true" : L"false"),
         L"shareLogonSid=" + std::wstring(request.shareLogonSid ? L"true" : L"false"),
+        L"allowCallerAccess=" + std::wstring(request.allowCallerAccess ? L"true" : L"false"),
         L"log=" + std::wstring(request.log ? L"true" : L"false"),
         L"allowContainerCreation=" +
             std::wstring(request.allowContainerCreation ? L"true" : L"false"),
@@ -144,7 +145,11 @@ bool BrokerApplication::TryReserveSession(const BrokerRequest& request, BrokerRe
     const auto existing = sessionsByAccount_.find(std::wstring(accountName));
     if (existing != sessionsByAccount_.end() &&
         (existing->second.count >= MaximumConcurrentSessionsPerAccount ||
-            (existing->second.readScope != nullptr) != request.restrictAccess))
+            (existing->second.readScope != nullptr) != request.restrictAccess ||
+            // Same-account processes can control each other. A restricted session could
+            // otherwise reach the caller through one that is not.
+            (request.allowCallerAccess && existing->second.callerRestricted != 0) ||
+            (request.RestrictsCallerObjects() && existing->second.callerExposed != 0)))
     {
         return false;
     }
@@ -175,6 +180,8 @@ bool BrokerApplication::TryReserveSession(const BrokerRequest& request, BrokerRe
     }
     readScope = sessions.readScope.get();
     ++sessions.count;
+    sessions.callerRestricted += request.RestrictsCallerObjects() ? 1 : 0;
+    sessions.callerExposed += request.allowCallerAccess ? 1 : 0;
     ++sessionCount_;
     return true;
 }
@@ -188,6 +195,8 @@ DWORD BrokerApplication::ReleaseSession(const BrokerRequest& request)
         return ERROR_SUCCESS;
     }
     --existing->second.count;
+    existing->second.callerRestricted -= request.RestrictsCallerObjects() ? 1 : 0;
+    existing->second.callerExposed -= request.allowCallerAccess ? 1 : 0;
     --sessionCount_;
     if (existing->second.count == 0)
     {
@@ -381,7 +390,8 @@ DWORD BrokerApplication::Launch(
             readScope,
             request.appContainer,
             request.shareLogonSid,
-            interactiveContainer ? &session.appContainerSid : nullptr);
+            interactiveContainer ? &session.appContainerSid : nullptr,
+            request.allowCallerAccess);
         if (launchError != ERROR_SUCCESS)
         {
             return complete(launchError);

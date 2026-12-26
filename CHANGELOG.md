@@ -5,8 +5,10 @@
 - Added: `--workspace` sets the child's initial current directory. `--working-directory` remains an alias.
 - Security: `--restrict-access` rejects workspace paths the managed account can replace by
   renaming or deleting directories, and reports the unsafe permissions.
-- Added: `--share-logon-sid` opts interactive launches into the caller's logon SID for native theming and best-effort orange borders; console mode rejects it. It needs no desktop/directory lease and can combine with `--allow-container-creation`.
-- Security: Sharing the SID also exposes caller-process memory/termination and named-object access where ACLs admit it. The CLI warns when no AppContainer is requested. Mitigate untrusted workloads separately with AppContainer or a validated MXC setup; `--restrict-access`, `--low-integrity` and `--allow-container-creation` do not restore that separation. Interactive AppContainer validation remains mandatory when requested.
+- Added: `--share-logon-sid` opts interactive launches into the caller's logon SID for native theming and best-effort orange borders; console mode rejects it. It needs no desktop/directory lease.
+- Security: These launches use a restricted token that denies caller processes and named objects reachable only through the shared SID. Programs with their own sandbox may not start under it; VS Code needs `--no-sandbox`. The clipboard, screen, keyboard hooks and window messages remain exposed.
+- Added: `--allow-caller-access` opts out of that token and prints a warning. It is required to combine `--share-logon-sid` with `--restrict-access` or `--allow-container-creation`. One account cannot run shared-SID sessions with and without it at the same time.
+- Security: With `--allow-caller-access`, caller-process memory/termination and named-object access are exposed where ACLs admit the SID. Mitigate untrusted workloads separately with AppContainer or a validated MXC setup; `--restrict-access`, `--low-integrity` and `--allow-container-creation` do not restore that separation. Interactive AppContainer validation remains mandatory when requested.
 - Added: `launch-as-borders.exe` colours the borders of every window whose process runs as a specified account. It is a visual aid, not a security boundary.
   - `start --user <account>` runs it in the background without a console; `run --user <account>` runs it until Ctrl+C.
   - `stop` terminates instances of the same executable path that the caller can inspect and terminate. Other users' instances may need an elevated stop.

@@ -24,7 +24,7 @@ void PrintUsage()
                       [--workspace <directory>]
                       [--restrict-access] [--low-integrity] [--log]
                       [--allow-container-creation]
-                      [--share-logon-sid]
+                      [--share-logon-sid [--allow-caller-access]]
                       [--appcontainer-experimental [--appcontainer-capability <name-or-SID>]...]
                       -- <absolute-executable> [arguments...]
 
@@ -52,11 +52,16 @@ void PrintUsage()
   AppContainerNamedObjects directory, so the child can create objects there.
 
   --share-logon-sid requires --mode interactive. It shares the caller's logon SID for
-  native theming and orange window borders. SECURITY: this also grants access to caller
-  processes and named objects wherever their ACLs admit that SID, including memory reads
-  and termination. --restrict-access and --low-integrity do not restore that separation.
-  Confine untrusted workloads separately, for example in an AppContainer or a validated MXC
-  setup. Starting a container later does not confine the initial process or other children.
+  native theming and orange window borders. A restricted token keeps the child away from
+  caller processes and named objects that admit only that SID. Programs with their own
+  sandbox, such as Chromium-based ones, may not start under it.
+
+  --allow-caller-access requires --share-logon-sid without an AppContainer and removes that
+  restricted token. SECURITY: the child can then read the memory of caller processes, terminate
+  them and use caller named objects wherever their ACLs admit the caller's logon SID.
+  --restrict-access and --low-integrity do not restore that separation. Confine untrusted
+  workloads separately, for example in an AppContainer or a validated MXC setup. Combining
+  --share-logon-sid with --restrict-access or --allow-container-creation requires this option.
 
   --appcontainer-experimental confines the command and descendants, with zero capabilities by default.
   Repeat --appcontainer-capability to grant Windows capability names or S-1-15-3-... SIDs.
@@ -153,6 +158,15 @@ std::optional<Options> ParseOptions(std::span<wchar_t*> arguments)
             options.shareLogonSid = true;
             continue;
         }
+        if (name == L"--allow-caller-access")
+        {
+            if (options.allowCallerAccess)
+            {
+                return std::nullopt;
+            }
+            options.allowCallerAccess = true;
+            continue;
+        }
         if (index + 1 >= arguments.size())
         {
             return std::nullopt;
@@ -196,7 +210,13 @@ std::optional<Options> ParseOptions(std::span<wchar_t*> arguments)
     // An interactive container shares the caller's logon SID and desktop; it gets no lease.
     const bool interactiveContainer =
         options.appContainer.enabled && options.sessionMode == SessionMode::Interactive;
+    // The restricted token that protects the caller cannot also carry --restrict-access, and
+    // starting containers under it is unsupported.
+    const bool restrictsCallerObjects =
+        options.shareLogonSid && !options.appContainer.enabled && !options.allowCallerAccess;
     if (!IsValidAppContainerOptions(options.appContainer) ||
+        (options.allowCallerAccess && (!options.shareLogonSid || options.appContainer.enabled)) ||
+        (restrictsCallerObjects && (options.restrictAccess || options.allowContainerCreation)) ||
         (options.shareLogonSid && options.sessionMode != SessionMode::Interactive) ||
         (options.appContainer.enabled && (options.lowIntegrity || options.restrictAccess)) ||
         (interactiveContainer && options.allowContainerCreation) || options.username.empty() ||

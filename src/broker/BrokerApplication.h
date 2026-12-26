@@ -61,6 +61,9 @@ class BrokerApplication final
     struct AccountSessions
     {
         std::size_t count = 0;
+        // Shared-logon-SID sessions, by whether their token can reach caller objects.
+        std::size_t callerRestricted = 0;
+        std::size_t callerExposed = 0;
         std::unique_ptr<BrokerReadScope> readScope;
         std::shared_ptr<ScopeLog> log;
     };

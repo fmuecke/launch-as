@@ -24,6 +24,7 @@ void PrintUsage()
                       [--workspace <directory>]
                       [--restrict-access] [--low-integrity] [--log]
                       [--allow-container-creation]
+                      [--share-logon-sid]
                       [--appcontainer-experimental [--appcontainer-capability <name-or-SID>]...]
                       -- <absolute-executable> [arguments...]
 
@@ -50,14 +51,24 @@ void PrintUsage()
   console window station. Interactive mode also leases the caller session's
   AppContainerNamedObjects directory, so the child can create objects there.
 
-  --appcontainer-experimental confines the console command and descendants, with zero capabilities by default.
+  --share-logon-sid requires --mode interactive. It shares the caller's logon SID for
+  native theming and orange window borders. SECURITY: this also grants access to caller
+  processes and named objects wherever their ACLs admit that SID, including memory reads
+  and termination. --restrict-access and --low-integrity do not restore that separation.
+  Confine untrusted workloads separately, for example in an AppContainer or a validated MXC
+  setup. Starting a container later does not confine the initial process or other children.
+
+  --appcontainer-experimental confines the command and descendants, with zero capabilities by default.
   Repeat --appcontainer-capability to grant Windows capability names or S-1-15-3-... SIDs.
   Grants propagate through the profile and workspace using the managed account's metadata rights.
   Existing files the account cannot update need owner preparation; protected ACLs are preserved.
   Integrity labels are unchanged. The container SID is printed for permission setup.
   The printed container identity depends on account, workspace and capabilities.
   Loopback access must be prepared separately; network capabilities can enable DNS-service access.
-  AppContainer requires console mode and cannot combine with --restrict-access or --low-integrity.
+  In interactive mode the container shares the caller's logon SID, so its windows are themed;
+  the launcher colours the account's window borders.
+  Interactive containers take no --allow-container-creation.
+  AppContainer cannot combine with --restrict-access or --low-integrity.
 
 )usage";
     std::wcerr << std::endl;
@@ -133,6 +144,15 @@ std::optional<Options> ParseOptions(std::span<wchar_t*> arguments)
             options.allowContainerCreation = true;
             continue;
         }
+        if (name == L"--share-logon-sid")
+        {
+            if (options.shareLogonSid)
+            {
+                return std::nullopt;
+            }
+            options.shareLogonSid = true;
+            continue;
+        }
         if (index + 1 >= arguments.size())
         {
             return std::nullopt;
@@ -173,10 +193,14 @@ std::optional<Options> ParseOptions(std::span<wchar_t*> arguments)
         }
     }
 
+    // An interactive container shares the caller's logon SID and desktop; it gets no lease.
+    const bool interactiveContainer =
+        options.appContainer.enabled && options.sessionMode == SessionMode::Interactive;
     if (!IsValidAppContainerOptions(options.appContainer) ||
-        (options.appContainer.enabled && (options.sessionMode != SessionMode::Console ||
-                                             options.lowIntegrity || options.restrictAccess)) ||
-        options.username.empty() || options.username.find_first_of(L"\\/@") != std::wstring::npos)
+        (options.shareLogonSid && options.sessionMode != SessionMode::Interactive) ||
+        (options.appContainer.enabled && (options.lowIntegrity || options.restrictAccess)) ||
+        (interactiveContainer && options.allowContainerCreation) || options.username.empty() ||
+        options.username.find_first_of(L"\\/@") != std::wstring::npos)
     {
         return std::nullopt;
     }

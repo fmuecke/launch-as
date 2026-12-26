@@ -44,6 +44,76 @@ int wmain()
         }
     }
 
+    const auto sharedLogon = Parse(std::array {
+        L"launch-as.exe",
+        L"--share-logon-sid",
+        L"--mode",
+        L"interactive",
+        L"--user",
+        L"LaunchAsUser",
+        L"--allow-container-creation",
+        L"--",
+        L"C:\\Windows\\System32\\cmd.exe"
+    });
+    if (!Expect(sharedLogon && sharedLogon->shareLogonSid && sharedLogon->allowContainerCreation &&
+                    !sharedLogon->appContainer.enabled,
+            L"Interactive shared logon SID with container creation was rejected."))
+        return 1;
+    for (const auto* companion :
+        {L"--appcontainer-experimental", L"--restrict-access", L"--low-integrity"})
+    {
+        const auto shared = Parse(std::array {
+            L"launch-as.exe",
+            L"--mode",
+            L"interactive",
+            L"--share-logon-sid",
+            companion,
+            L"--user",
+            L"LaunchAsUser",
+            L"--",
+            L"C:\\Windows\\System32\\cmd.exe"
+        });
+        if (!Expect(shared && shared->shareLogonSid,
+                L"Shared logon SID rejected a supported companion flag."))
+            return 1;
+    }
+    for (const auto* mode : {L"console", L"interactive"})
+    {
+        if (!Expect(!Parse(std::array {
+                        L"launch-as.exe",
+                        L"--mode",
+                        mode,
+                        L"--share-logon-sid",
+                        L"--share-logon-sid",
+                        L"--user",
+                        L"LaunchAsUser",
+                        L"--",
+                        L"C:\\Windows\\System32\\cmd.exe"
+                    }),
+                L"Repeated shared logon SID was accepted."))
+            return 1;
+    }
+    if (!Expect(!Parse(std::array {
+                    L"launch-as.exe",
+                    L"--share-logon-sid",
+                    L"--user",
+                    L"LaunchAsUser",
+                    L"--",
+                    L"C:\\Windows\\System32\\cmd.exe"
+                }),
+            L"Shared logon SID was accepted in default console mode.") ||
+        !Expect(!Parse(std::array {
+                    L"launch-as.exe",
+                    L"--mode",
+                    L"console",
+                    L"--share-logon-sid",
+                    L"--user",
+                    L"LaunchAsUser",
+                    L"--",
+                    L"C:\\Windows\\System32\\cmd.exe"
+                }),
+            L"Shared logon SID was accepted in explicit console mode."))
+        return 1;
     const auto container = Parse(std::array {
         L"launch-as.exe",
         L"--user",
@@ -95,19 +165,39 @@ int wmain()
                     L"--",
                     L"C:\\Windows\\System32\\cmd.exe"
                 }),
-            L"A capability without AppContainer was accepted.") ||
-        !Expect(!Parse(std::array {
-                    L"launch-as.exe",
-                    L"--user",
-                    L"LaunchAsUser",
-                    L"--appcontainer-experimental",
-                    L"--mode",
-                    L"interactive",
-                    L"--",
-                    L"C:\\Windows\\System32\\cmd.exe"
-                }),
-            L"Interactive AppContainer was accepted."))
+            L"A capability without AppContainer was accepted."))
         return 1;
+    const auto interactiveContainer = Parse(std::array {
+        L"launch-as.exe",
+        L"--user",
+        L"LaunchAsUser",
+        L"--appcontainer-experimental",
+        L"--mode",
+        L"interactive",
+        L"--",
+        L"C:\\Windows\\System32\\cmd.exe"
+    });
+    if (!Expect(interactiveContainer && interactiveContainer->appContainer.enabled &&
+                    interactiveContainer->sessionMode == launch_as::SessionMode::Interactive,
+            L"Interactive AppContainer was rejected."))
+        return 1;
+    for (const auto* conflict :
+        {L"--restrict-access", L"--low-integrity", L"--allow-container-creation"})
+    {
+        if (!Expect(!Parse(std::array {
+                        L"launch-as.exe",
+                        L"--user",
+                        L"LaunchAsUser",
+                        L"--appcontainer-experimental",
+                        L"--mode",
+                        L"interactive",
+                        conflict,
+                        L"--",
+                        L"C:\\Windows\\System32\\cmd.exe"
+                    }),
+                L"A conflicting interactive AppContainer flag was accepted."))
+            return 1;
+    }
     for (const auto* retired : {L"--restrict-reads", L"--restrict-writes"})
     {
         if (!Expect(!Parse(std::array {
@@ -290,8 +380,8 @@ int wmain()
         L"C:\\Windows\\System32\\notepad.exe"
     });
 
-    return Expect(defaultConsole && !defaultConsole->restrictAccess &&
-                      !defaultConsole->lowIntegrity &&
+    return Expect(defaultConsole && !defaultConsole->shareLogonSid &&
+                      !defaultConsole->restrictAccess && !defaultConsole->lowIntegrity &&
                       defaultConsole->sessionMode == launch_as::SessionMode::Console,
                L"The default launcher mode was not console.") &&
                    Expect(explicitConsole &&
@@ -299,7 +389,7 @@ int wmain()
                        L"Explicit console mode was rejected.") &&
                    Expect(interactive &&
                               interactive->sessionMode == launch_as::SessionMode::Interactive &&
-                              !interactive->allowContainerCreation,
+                              !interactive->allowContainerCreation && !interactive->shareLogonSid,
                        L"Interactive mode was rejected.") &&
                    Expect(!unknownMode, L"An unknown launcher mode was accepted.") &&
                    Expect(!repeatedMode, L"A repeated launcher mode was accepted.")

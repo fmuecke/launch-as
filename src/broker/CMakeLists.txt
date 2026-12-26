@@ -48,6 +48,7 @@ target_link_libraries(launch_as_broker_core
         launch_as::protocol
     PRIVATE
         launch_as::common
+        Secur32
         Shell32
         Ole32
 )

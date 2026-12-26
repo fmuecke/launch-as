@@ -30,4 +30,5 @@ target_link_libraries(launch_as_launcher_core
         Wevtapi
         launch_as::protocol
         launch_as::terminal
+        launch_as::windowborders
 )

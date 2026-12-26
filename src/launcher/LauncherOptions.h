@@ -33,6 +33,7 @@ struct Options
     bool lowIntegrity = false;
     bool log = false;
     bool allowContainerCreation = false;
+    bool shareLogonSid = false;
     AppContainerOptions appContainer;
 };
 

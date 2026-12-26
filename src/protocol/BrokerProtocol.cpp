@@ -680,6 +680,24 @@ namespace
     return true;
 }
 
+void AppendAppContainer(std::string& request, const AppContainerOptions& appContainer)
+{
+    if (!appContainer.enabled)
+    {
+        return;
+    }
+    request += ",\"appContainer\":true,\"capabilities\":[";
+    for (std::size_t index = 0; index < appContainer.capabilities.size(); ++index)
+    {
+        if (index != 0)
+        {
+            request += ',';
+        }
+        AppendJsonString(request, appContainer.capabilities[index]);
+    }
+    request += ']';
+}
+
 } // namespace
 
 bool BuildConsoleLaunchRequest(std::wstring_view requestId, std::wstring_view profileId,
@@ -708,19 +726,7 @@ bool BuildConsoleLaunchRequest(std::wstring_view requestId, std::wstring_view pr
     {
         request += ",\"lowIntegrity\":true";
     }
-    if (appContainer.enabled)
-    {
-        request += ",\"appContainer\":true,\"capabilities\":[";
-        for (std::size_t index = 0; index < appContainer.capabilities.size(); ++index)
-        {
-            if (index != 0)
-            {
-                request += ',';
-            }
-            AppendJsonString(request, appContainer.capabilities[index]);
-        }
-        request += ']';
-    }
+    AppendAppContainer(request, appContainer);
     if (allowContainerCreation)
     {
         request += ",\"allowContainerCreation\":true";
@@ -739,9 +745,11 @@ bool BuildConsoleLaunchRequest(std::wstring_view requestId, std::wstring_view pr
 bool BuildInteractiveLaunchRequest(std::wstring_view requestId, std::wstring_view profileId,
     std::span<const std::wstring> arguments, std::wstring_view workingDirectory,
     std::wstring_view leasePipe, std::wstring_view nonce, std::string& request, bool restrictAccess,
-    bool lowIntegrity, bool log)
+    bool lowIntegrity, bool log, const AppContainerOptions& appContainer, bool shareLogonSid)
 {
-    if (leasePipe.empty() || nonce.empty() || !IsValidUtf16(leasePipe) || !IsValidUtf16(nonce) ||
+    if (!IsValidAppContainerOptions(appContainer) ||
+        (appContainer.enabled && (restrictAccess || lowIntegrity)) || leasePipe.empty() ||
+        nonce.empty() || !IsValidUtf16(leasePipe) || !IsValidUtf16(nonce) ||
         !BeginLaunchRequest(
             requestId, profileId, "interactive", arguments, workingDirectory, request))
     {
@@ -758,6 +766,11 @@ bool BuildInteractiveLaunchRequest(std::wstring_view requestId, std::wstring_vie
     if (lowIntegrity)
     {
         request += ",\"lowIntegrity\":true";
+    }
+    AppendAppContainer(request, appContainer);
+    if (shareLogonSid)
+    {
+        request += ",\"shareLogonSid\":true";
     }
     request += ",\"interactive\":{\"leasePipe\":";
     AppendJsonString(request, leasePipe);
@@ -800,6 +813,7 @@ ParseResult ParseBrokerRequest(std::string_view message, BrokerRequest& request)
     bool appContainer = false;
     bool capabilities = false;
     bool allowContainerCreation = false;
+    bool shareLogonSid = false;
     const bool parsed = ReadObject(reader,
         [&](std::wstring_view name)
         {
@@ -886,6 +900,10 @@ ParseResult ParseBrokerRequest(std::string_view message, BrokerRequest& request)
                 return FirstSeen(allowContainerCreation) &&
                        reader.Boolean(request.allowContainerCreation);
             }
+            if (name == L"shareLogonSid")
+            {
+                return FirstSeen(shareLogonSid) && reader.Boolean(request.shareLogonSid);
+            }
             return false;
         });
     if (!parsed || !reader.End() || !version || !requestId || !operation ||
@@ -899,7 +917,7 @@ ParseResult ParseBrokerRequest(std::string_view message, BrokerRequest& request)
     {
         if (profile || mode || arguments || workingDirectory || console || interactive || force ||
             restrictAccess || lowIntegrity || log || appContainer || capabilities ||
-            allowContainerCreation)
+            allowContainerCreation || shareLogonSid)
         {
             return ParseResult::InvalidRequest;
         }
@@ -914,7 +932,8 @@ ParseResult ParseBrokerRequest(std::string_view message, BrokerRequest& request)
         operationName == L"delete")
     {
         if (mode || arguments || workingDirectory || console || interactive || restrictAccess ||
-            lowIntegrity || log || appContainer || capabilities || allowContainerCreation)
+            lowIntegrity || log || appContainer || capabilities || allowContainerCreation ||
+            shareLogonSid)
         {
             return ParseResult::InvalidRequest;
         }
@@ -931,7 +950,7 @@ ParseResult ParseBrokerRequest(std::string_view message, BrokerRequest& request)
     if (launchMode == LaunchMode::Interactive)
     {
         // Interactive container creation is a launcher-side lease; the broker never grants it.
-        if (appContainer || capabilities || allowContainerCreation || console || !interactive ||
+        if (allowContainerCreation || console || !interactive ||
             !IsInteractiveLeasePipeName(request.interactive.leasePipe) ||
             !IsRequestId(request.interactive.nonce))
         {
@@ -940,7 +959,7 @@ ParseResult ParseBrokerRequest(std::string_view message, BrokerRequest& request)
         request.operation = RequestOperation::InteractiveLaunch;
         return ParseResult::Success;
     }
-    if (launchMode != LaunchMode::Console || !console || interactive ||
+    if (launchMode != LaunchMode::Console || !console || interactive || shareLogonSid ||
         !IsConsolePipeName(request.console.pipeIn) || !IsConsolePipeName(request.console.pipeOut) ||
         !IsConsolePipeName(request.console.pipeResize) ||
         request.console.pipeIn == request.console.pipeOut ||
@@ -1207,37 +1226,66 @@ bool ParseErrorResponse(std::string_view response, std::wstring_view requestId, 
     return true;
 }
 
-std::string BuildLaunchSuccessResponse(std::wstring_view requestId, DWORD processId)
+std::string BuildLaunchSuccessResponse(
+    std::wstring_view requestId, DWORD processId, std::wstring_view appContainerSid)
 {
     std::string response = "{\"version\":1,\"requestId\":";
     AppendJsonString(response, requestId);
     response += ",\"status\":\"ok\",\"processId\":" + std::to_string(processId);
+    if (!appContainerSid.empty())
+    {
+        response += ",\"appContainerSid\":";
+        AppendJsonString(response, appContainerSid);
+    }
     response += ",\"reasonCode\":\"launched\",\"win32Error\":0}";
     return response;
 }
 
-bool ParseLaunchSuccessResponse(
-    std::string_view response, std::wstring_view requestId, DWORD& processId)
+bool ParseLaunchSuccessResponse(std::string_view response, std::wstring_view requestId,
+    DWORD& processId, std::wstring* appContainerSid)
 {
     processId = 0;
     bool process = false;
+    bool container = false;
+    std::wstring sid;
     const bool parsed = ParseResponse(response,
         requestId,
         L"ok",
         L"launched",
         ERROR_SUCCESS,
         nullptr,
-        [&processId, &process](std::wstring_view name, JsonReader& reader)
+        [&](std::wstring_view name, JsonReader& reader)
         {
-            return name == L"processId" && FirstSeen(process) && reader.Unsigned(processId) &&
-                   processId != 0;
+            if (name == L"processId")
+            {
+                return FirstSeen(process) && reader.Unsigned(processId) && processId != 0;
+            }
+            constexpr std::wstring_view prefix = L"S-1-15-2-";
+            return name == L"appContainerSid" && appContainerSid && FirstSeen(container) &&
+                   reader.String(sid) && sid.starts_with(prefix) && sid.size() > prefix.size() &&
+                   sid.find_first_not_of(L"0123456789-", prefix.size()) == std::wstring::npos;
         });
-    if (!parsed || !process)
+    if (appContainerSid)
+    {
+        *appContainerSid = parsed && process && container ? std::move(sid) : std::wstring {};
+    }
+    if (!parsed || !process || (appContainerSid && !container))
     {
         processId = 0;
         return false;
     }
     return true;
+}
+
+bool ParseInteractiveCompletionResponse(std::string_view response, std::wstring_view requestId)
+{
+    return ParseResponse(response,
+        requestId,
+        L"ok",
+        L"completed",
+        ERROR_SUCCESS,
+        nullptr,
+        [](std::wstring_view, JsonReader&) { return false; });
 }
 
 std::string BuildLaunchExitResponse(std::wstring_view requestId, DWORD exitCode)

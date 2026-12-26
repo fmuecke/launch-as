@@ -21,7 +21,12 @@ The service provides one narrow operation:
 
 > An authorised interactive user asks the broker to start a program of their choice as a configured launch-as-managed Windows account, in a chosen session mode.
 
-The caller never receives, reads, or decrypts the restricted account password, and the resulting child process never carries the interactive user's logon SID.
+The caller never receives, reads, or decrypts the restricted account password. Default launches
+keep an independent logon SID. Current interactive opt-ins are exceptions to the independent-SID
+requirements in the original design below: interactive AppContainer shares the authenticated
+caller's logon SID under confinement; `--share-logon-sid` explicitly permits sharing it without
+that confinement. See the current contract in section 8.1 and the security implications in the
+[threat model](THREAT_MODEL.md).
 
 ---
 
@@ -316,6 +321,21 @@ invalid. The broker derives caller identity from the authenticated control-pipe 
 dispatches the request as an interactive launch. A missing or unknown mode is also
 `invalid_request`.
 
+Interactive launch requests may additionally carry `"shareLogonSid":true`, corresponding to
+`--mode interactive --share-logon-sid`. The broker derives the shared SID from the authenticated
+caller, never from a client-supplied identity. The field is rejected on console and management
+requests, including when false; duplicate or non-boolean values are invalid. Omission defaults
+to false. Interactive AppContainer requests already share the SID and may also supply this field;
+they must still pass AppContainer validation before resume.
+
+Shared-SID launches need no desktop or named-object directory lease, including with the
+launcher-side `--allow-container-creation` flag. The child already has the caller SID's directory
+access. Sharing without an AppContainer enables native theming and best-effort borders but also
+caller-process and named-object access where ACLs admit that SID. The client warns about this;
+the broker audits the explicit `shareLogonSid` setting. Separate workload confinement, such as
+AppContainer or a validated MXC setup, must mitigate that access for untrusted workloads. Neither
+Low integrity, write restriction nor permission to create containers restores this separation.
+
 ### 8.2 Response (broker → client)
 
 ```json
@@ -329,6 +349,12 @@ dispatches the request as an interactive launch. A missing or unknown mode is al
 Error responses contain a stable reason code and a Win32 error. For a workspace ACL rejection,
 `reasonCode` may contain `workspace_acl:` followed by the user-facing folder and permission.
 The Win32 error remains `ERROR_INVALID_ACL`.
+
+An interactive AppContainer launch includes `appContainerSid` in its `launched` response.
+Shared-SID interactive launches, including AppContainer launches, receive a second response
+with `reasonCode` set to `completed` after the broker confirms process-tree exit and releases
+the session. That response has no `processId` or command exit code. Teardown errors return
+`session_teardown_failed` with the Win32 error. A disconnect before completion is a client error.
 
 ---
 

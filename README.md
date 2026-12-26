@@ -20,8 +20,8 @@ the caller's logon SID or its default access to the caller's processes.
 
 This is a general-purpose alternate-account launcher: its authorised caller can choose a configured
 launch-as-managed account and any absolute executable. Default launches provide identity separation;
-`--appcontainer-experimental` adds Windows AppContainer confinement for console commands. Neither protects
-against a local administrator or kernel-level attacker. Interactive mode puts
+`--appcontainer-experimental` adds Windows AppContainer confinement for console and interactive
+commands. Neither protects against a local administrator or kernel-level attacker. Interactive mode puts
 the target on the caller's shared desktop, so screen, window, clipboard, and input interaction are
 intentionally possible even though the target retains an independent logon SID.
 
@@ -139,12 +139,65 @@ complete GUI process tree exits and the broker releases that lease.
 **Known limitation:** interactive windows use the classic, unthemed style. The Windows Themes
 service only serves processes that hold the caller's logon SID, which the child deliberately lacks.
 At high DPI, Windows draws this classic frame with visible glitches, such as undersized or
-misplaced caption buttons; window contents still scale correctly.
+misplaced caption buttons; window contents still scale correctly. Use an interactive AppContainer,
+below, or explicitly opt into sharing the caller's logon SID for themed windows.
+
+`--mode interactive --share-logon-sid` enables native theming and automatic orange window borders
+without requiring an AppContainer. It can combine with `--allow-container-creation`,
+`--restrict-access` and `--low-integrity`; it is rejected in console mode. Shared-SID launches
+need no desktop or named-object directory lease: they already have the caller's access to those
+objects. Theming requires the caller to be the desktop's signed-in user. Border colouring is
+best effort and a visual aid, not a security boundary.
+
+**Security:** `--share-logon-sid` also authorizes access wherever an object's ACL grants the caller's
+logon SID. Earlier probes demonstrated caller-process memory reads and termination, plus read/write
+access to caller-owned named objects at Medium integrity. `--restrict-access` and `--low-integrity`
+do not restore that separation. Mitigate this separately for untrusted workloads, for example by
+confining them in an AppContainer or an MXC configuration validated for that workload. Merely using
+`--allow-container-creation` or starting a container later leaves the initial process and any
+unconfined children with the shared SID's access. MXC confinement must be verified separately;
+this flag neither creates nor verifies it. Interactive `--appcontainer-experimental` already shares
+the logon SID and still requires the broker to verify AppContainer confinement, including when
+`--share-logon-sid` is also specified.
+
+**Known limitation:** the shared desktop exposes keyboard input and the clipboard. In testing, the
+child read the clipboard, installed a low-level keyboard hook, and posted messages to the caller's
+windows. A Low-integrity child could not post the messages, but could still read the clipboard and
+install the hook. Treat anything typed or copied while the child runs as visible to it.
+
+Add `--appcontainer-experimental` for themed windows inside an AppContainer:
+
+```powershell
+.\launch-as.exe `
+    --mode interactive `
+    --appcontainer-experimental `
+    --user LaunchAsUser `
+    --workspace C:\dev\project `
+    -- C:\Tools\App\app.exe
+```
+
+The child's token carries the caller's logon SID, which the Themes service requires, inside an
+AppContainer at Low integrity. Objects granted only to that logon SID stay closed: in testing, the
+child could not open the caller's processes or session objects, and UIPI blocked its messages to
+the caller's windows. It could still read the clipboard and install a low-level keyboard hook.
+This mode uses no desktop lease. The launcher colours the borders of the account's windows
+orange; this is a visual aid, not a security indicator, because the app can reset its own
+border between refreshes. The target and its files must be readable by AppContainers, as under
+Program Files; many desktop apps do not run in an AppContainer. `--restrict-access`,
+`--low-integrity` and `--allow-container-creation` are not supported in this mode.
+Theming needs the caller to be the desktop's signed-in user.
+
+**Known limitation:** after an AppContainer launch, a later `--low-integrity` console launch of the
+same account fails its write-scope checks. This predates interactive AppContainers.
+
+The theming, isolation and clipboard results are measured in the
+[theming and logon SID spike](discovery/Spike%20-%20interactive%20theming%20and%20logon%20SID.md).
 
 **Security limitation:** Interactive mode shares the caller's UI and named-object namespace.
 The child can create named objects or subdirectories there, potentially squatting on predictable
 names to spoof IPC or deny service to other applications. The directory grant is non-inheritable
-and leaves existing object ACLs unchanged; the child retains its independent logon SID.
+and leaves existing object ACLs unchanged; default interactive launches retain an independent
+logon SID. The shared-SID modes described above instead inherit the caller SID's object access.
 Use console mode or a separate RDP, Windows Sandbox, or VM session when this shared access is
 unacceptable. Removing the lease does not revoke handles already opened or delete objects kept
 alive by other processes.
@@ -203,8 +256,7 @@ These network capabilities also permit DNS-service requests; leave them absent w
 service-mediated DNS exfiltration is the goal. Windows derives custom capability names too,
 so a misspelled name can produce an ineffective capability rather than an error.
 Only `S-1-15-3-...` capability SIDs are accepted. At most 32 distinct input values are supported.
-AppContainer currently requires console mode and cannot combine with `--restrict-access`
-or `--low-integrity`.
+AppContainer cannot combine with `--restrict-access` or `--low-integrity`.
 
 **Experimental limitation:** AppContainer setup is coupled to launching a command. Separating
 capability and loopback configuration from execution, with explicit provisioning, session

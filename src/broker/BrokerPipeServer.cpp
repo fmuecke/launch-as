@@ -265,14 +265,15 @@ void WaitForControlConnectionClose(HANDLE pipe, HANDLE stopEvent)
 
 } // namespace
 
-void FinishBrokerSession(SessionFinishedHandler sessionFinishedHandler,
+DWORD FinishBrokerSession(SessionFinishedHandler sessionFinishedHandler,
     void* sessionFinishedContext, const BrokerRequest& request, BrokerSession& session,
     bool sessionStarted, bool processTreeExited)
 {
     if (sessionStarted && sessionFinishedHandler != nullptr)
     {
-        sessionFinishedHandler(sessionFinishedContext, request, session, processTreeExited);
+        return sessionFinishedHandler(sessionFinishedContext, request, session, processTreeExited);
     }
+    return ERROR_SUCCESS;
 }
 
 void ServeControlPipeRequest(HANDLE pipe, HANDLE stopEvent,
@@ -335,7 +336,8 @@ void ServeControlPipeRequest(HANDLE pipe, HANDLE stopEvent,
             if (launchError == ERROR_SUCCESS && child)
             {
                 sessionStarted = true;
-                response = BuildLaunchSuccessResponse(request.requestId, child.processId());
+                response = BuildLaunchSuccessResponse(
+                    request.requestId, child.processId(), session.appContainerSid);
             }
             else
             {
@@ -349,11 +351,12 @@ void ServeControlPipeRequest(HANDLE pipe, HANDLE stopEvent,
         }
     }
     bool waitForControlClose = false;
+    bool interactiveTreeExited = false;
     if (WriteResponse(pipe, stopEvent, response) && child)
     {
         if (request.operation == RequestOperation::InteractiveLaunch)
         {
-            static_cast<void>(WaitForDetachedProcessTree(stopEvent, child));
+            interactiveTreeExited = WaitForDetachedProcessTree(stopEvent, child);
         }
         else if (WaitForBrokerChildExit(pipe, stopEvent, child.process()))
         {
@@ -389,8 +392,16 @@ void ServeControlPipeRequest(HANDLE pipe, HANDLE stopEvent,
         // the complete tree is confirmed gone, including after a failed Job query.
         child.TerminateAndWaitForExitConfirmed();
     }
-    FinishBrokerSession(
+    const DWORD finishError = FinishBrokerSession(
         sessionFinishedHandler, sessionFinishedContext, request, session, sessionStarted, true);
+    if (interactiveTreeExited && (request.shareLogonSid || request.appContainer.enabled))
+    {
+        waitForControlClose = WriteResponse(pipe,
+            stopEvent,
+            finishError == ERROR_SUCCESS
+                ? BuildSuccessResponse(request.requestId, "completed")
+                : BuildErrorResponse(request.requestId, "session_teardown_failed", finishError));
+    }
     if (waitForControlClose)
     {
         WaitForControlConnectionClose(pipe, stopEvent);

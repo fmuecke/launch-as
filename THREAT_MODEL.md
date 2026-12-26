@@ -11,14 +11,15 @@ Interactive-path update: 2026-09-23, working tree based on
 ## 1. Assessment summary
 
 `launch-as` reduces the damage a workload can cause by running it under a managed local
-account, with an independent logon session and reduced token privileges. A LocalSystem broker
+account, with an independent logon SID by default and reduced token privileges. A LocalSystem broker
 owns password generation, logon, and process creation. The public client receives console terminal
 I/O and status, or coordinates a temporary interactive-desktop ACL lease, without receiving the
 account password or a reusable primary token. Public interactive mode can place a GUI target on the
 caller's shared desktop while preserving broker ownership of those secrets and handles.
 
 The central security claim is conditional: the workload should not gain access to the caller's
-processes through the caller's logon SID. Console mode also keeps the workload off the caller's
+processes through the caller's logon SID unless the explicit shared-SID opt-in is used without
+separate confinement. Console mode also keeps the workload off the caller's
 interactive desktop; interactive mode deliberately opens that UI surface. Files, services, network
 endpoints, and other objects that already admit the managed account remain accessible. A distinct
 logon SID does not override permissive object ACLs.
@@ -40,9 +41,14 @@ components without following reparse points for validation and filesystem prepar
 Both `--restrict-access` and AppContainer reject workspaces at or below the managed user's profile.
 The independent `--low-integrity` flag lowers integrity to Low. Both flags can be combined.
 
-Console-only `--appcontainer-experimental` instead applies Windows AppContainer security capabilities to
+In console mode, `--appcontainer-experimental` instead applies Windows AppContainer security capabilities to
 the command created by the terminal host. Descendants inherit confinement. The terminal host
-remains outside the container. The default capability list is empty; explicit capabilities
+remains outside the container. In interactive mode the broker confines the target itself, and
+the token carries the caller's logon SID so the Themes service serves it. The AppContainer
+check, not an independent logon SID, then separates the target from the caller's processes and
+session objects; objects that also grant all application packages remain reachable. The broker
+terminates a target that is not an AppContainer in the caller's session, and takes no desktop
+lease. The default capability list is empty; explicit capabilities
 expand access, and network capabilities can authorize DNS-service requests. It cannot combine
 with the other token restriction flags. The broker persistently grants the container identity
 inheritable Modify access on the managed profile and selected workspace roots. Integrity
@@ -61,6 +67,19 @@ External WFP policy and separately prepared loopback exemptions remain the
 network boundary. A reachable service resolving attacker-controlled names on behalf of the
 workload can still provide an exfiltration path. Never run unrelated unconfined programs as the
 managed account.
+Interactive `--share-logon-sid` explicitly opts out of the independent-logon-SID separation even
+without an AppContainer. It enables native theming and best-effort orange borders, and requires
+interactive mode. The broker derives the shared SID from the authenticated caller and validates
+the child's SID and session before resume. Shared-SID launches take no desktop/directory lease.
+Without separate confinement, caller-SID ACL grants can allow caller-process memory reads,
+termination and named-object read/write access, as demonstrated by the theming probes.
+Neither `--restrict-access` nor `--low-integrity` restores this separation. Deployments must mitigate
+it separately for untrusted workloads, such as with an AppContainer or a workload-validated MXC
+configuration. `--allow-container-creation` does not itself confine anything; the initial process
+and any unconfined children retain this access even if a descendant later enters a container.
+The launcher does not establish or verify MXC confinement. An explicit `--share-logon-sid` alongside
+interactive AppContainer mode does not relax the broker's AppContainer validation.
+
 Access restriction also adds temporary account-SID denies on existing
 excluded base folders of mounted local volumes. Individual file DACLs are never changed,
 and the added ACEs do not propagate into child trees. The profile, accumulated working directories,
@@ -485,9 +504,12 @@ single-instance limit.
 ### G5. Complete profile and draining semantics — Medium
 
 Each `BrokerChildProcess` independently loads/unloads its profile; there is no account-scoped
-profile lease. `Reset` ignores profile-unload errors. `FinishProfileSession` releases admission
-even when process-tree termination was not confirmed, while emitting an error event. Kill-on-close
-still applies, but a released slot is not proof that every prior process has exited.
+profile lease. `Reset` ignores profile-unload errors. When process-tree termination is not confirmed
+within five seconds, the broker emits an error event and the worker retries without a time limit,
+keeping the Job, desktop lease, and session slot until exit is confirmed. A released slot therefore
+means the Job's process tree has exited. The cost is availability: an unkillable process or a
+persistently failing Job query holds one of four session slots and one of eight pipe workers, and
+can block service stop, which joins the workers.
 
 Validate overlapping sessions, retained registry handles, teardown timeout/query failures, and
 cross-account operations. Define explicit draining behavior and shared-profile lifetime. Delete

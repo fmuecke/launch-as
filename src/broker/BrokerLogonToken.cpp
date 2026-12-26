@@ -9,7 +9,10 @@
 #include <Aclapi.h>
 #include <algorithm>
 #include <array>
+#include <cstring>
+#include <limits>
 #include <ntsecapi.h>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -17,6 +20,120 @@ namespace launch_as::broker
 {
 namespace
 {
+
+[[nodiscard]] LSA_STRING MakeLsaString(const char* text) noexcept
+{
+    LSA_STRING value {};
+    value.Buffer = const_cast<char*>(text);
+    value.Length = static_cast<USHORT>(std::strlen(text));
+    value.MaximumLength = static_cast<USHORT>(value.Length + 1);
+    return value;
+}
+
+// Interactive logon whose token uses sharedLogonSid as its logon SID, as seclogon does. Adding a
+// logon group needs a trusted LSA connection. LogonUserExExW would reuse advapi32's process-wide
+// connection, which stays untrusted when the broker's first logon ran without TCB, so this logon
+// registers its own connection.
+[[nodiscard]] DWORD LogOnWithSharedLogonSid(std::wstring_view accountName,
+    const SecurePassword& password, PSID sharedLogonSid, HANDLE& token)
+{
+    token = nullptr;
+    const std::span<const wchar_t> secret = password.characters();
+    constexpr std::wstring_view domain = L".";
+    const std::size_t domainBytes = domain.size() * sizeof(wchar_t);
+    const std::size_t userBytes = accountName.size() * sizeof(wchar_t);
+    const std::size_t passwordBytes = secret.size() * sizeof(wchar_t);
+    if (userBytes > std::numeric_limits<USHORT>::max() ||
+        passwordBytes > std::numeric_limits<USHORT>::max())
+    {
+        return ERROR_INVALID_PARAMETER;
+    }
+    return RunWithThreadTcbPrivilege(
+        [&]() -> DWORD
+        {
+            LSA_STRING processName = MakeLsaString("launch-as-broker");
+            HANDLE lsa = nullptr;
+            LSA_OPERATIONAL_MODE mode = 0;
+            NTSTATUS status = LsaRegisterLogonProcess(&processName, &lsa, &mode);
+            if (status != 0)
+            {
+                return LsaNtStatusToWinError(status);
+            }
+            struct Deregister final
+            {
+                HANDLE handle;
+                ~Deregister() { LsaDeregisterLogonProcess(handle); }
+            } deregister {lsa};
+            LSA_STRING packageName = MakeLsaString(MSV1_0_PACKAGE_NAME);
+            ULONG package = 0;
+            status = LsaLookupAuthenticationPackage(lsa, &packageName, &package);
+            if (status != 0)
+            {
+                return LsaNtStatusToWinError(status);
+            }
+
+            // The logon buffer holds a copy of the password; it is zeroed before release.
+            std::vector<BYTE> buffer(
+                sizeof(MSV1_0_INTERACTIVE_LOGON) + domainBytes + userBytes + passwordBytes);
+            struct ZeroOnExit final
+            {
+                std::vector<BYTE>& bytes;
+                ~ZeroOnExit() { SecureZeroMemory(bytes.data(), bytes.size()); }
+            } zeroOnExit {buffer};
+            auto* logon = reinterpret_cast<MSV1_0_INTERACTIVE_LOGON*>(buffer.data());
+            logon->MessageType = MsV1_0InteractiveLogon;
+            BYTE* next = buffer.data() + sizeof(MSV1_0_INTERACTIVE_LOGON);
+            const auto place = [&next](
+                                   UNICODE_STRING& target, const wchar_t* text, std::size_t bytes)
+            {
+                std::memcpy(next, text, bytes);
+                target.Buffer = reinterpret_cast<PWSTR>(next);
+                target.Length = static_cast<USHORT>(bytes);
+                target.MaximumLength = static_cast<USHORT>(bytes);
+                next += bytes;
+            };
+            place(logon->LogonDomainName, domain.data(), domainBytes);
+            place(logon->UserName, accountName.data(), userBytes);
+            place(logon->Password, secret.data(), passwordBytes);
+
+            TOKEN_GROUPS groups {};
+            groups.GroupCount = 1;
+            groups.Groups[0].Sid = sharedLogonSid;
+            groups.Groups[0].Attributes = SE_GROUP_LOGON_ID | SE_GROUP_MANDATORY |
+                                          SE_GROUP_ENABLED_BY_DEFAULT | SE_GROUP_ENABLED;
+            TOKEN_SOURCE source {};
+            std::memcpy(source.SourceName, "launchas", TOKEN_SOURCE_LENGTH);
+            if (!AllocateLocallyUniqueId(&source.SourceIdentifier))
+            {
+                return GetLastError();
+            }
+            LSA_STRING origin = MakeLsaString("launch-as");
+            PVOID profile = nullptr;
+            ULONG profileBytes = 0;
+            LUID logonId {};
+            QUOTA_LIMITS quotas {};
+            NTSTATUS subStatus = 0;
+            status = LsaLogonUser(lsa,
+                &origin,
+                Interactive,
+                package,
+                buffer.data(),
+                static_cast<ULONG>(buffer.size()),
+                &groups,
+                &source,
+                &profile,
+                &profileBytes,
+                &logonId,
+                &token,
+                &quotas,
+                &subStatus);
+            if (profile != nullptr)
+            {
+                LsaFreeReturnBuffer(profile);
+            }
+            return status == 0 ? ERROR_SUCCESS : LsaNtStatusToWinError(status);
+        });
+}
 
 [[nodiscard]] DWORD LookupLocalUserSid(std::wstring_view accountName, std::vector<BYTE>& sid)
 {
@@ -323,16 +440,74 @@ void BrokerLogonToken::Reset(HANDLE token) noexcept
     token_ = token;
 }
 
+DWORD RunWithThreadTcbPrivilege(const std::function<DWORD()>& action)
+{
+    // Do not replace an existing thread identity, or enable TCB on the process token shared by
+    // other workers.
+    HANDLE existingToken = nullptr;
+    if (OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &existingToken))
+    {
+        CloseHandle(existingToken);
+        return ERROR_BAD_IMPERSONATION_LEVEL;
+    }
+    const DWORD threadTokenError = GetLastError();
+    if (threadTokenError != ERROR_NO_TOKEN)
+    {
+        return threadTokenError;
+    }
+    if (!ImpersonateSelf(SecurityImpersonation))
+    {
+        return GetLastError();
+    }
+    struct RevertOnExit final
+    {
+        ~RevertOnExit()
+        {
+            if (!RevertToSelf())
+            {
+                // Never continue a service worker with the temporary privileged identity.
+                RaiseFailFastException(nullptr, nullptr, 0);
+            }
+        }
+    } revertOnExit;
+
+    HANDLE rawThreadToken = nullptr;
+    if (!OpenThreadToken(
+            GetCurrentThread(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, TRUE, &rawThreadToken))
+    {
+        return GetLastError();
+    }
+    UniqueHandle threadToken(rawThreadToken);
+    TOKEN_PRIVILEGES requested {};
+    requested.PrivilegeCount = 1;
+    requested.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+    if (!LookupPrivilegeValueW(nullptr, SE_TCB_NAME, &requested.Privileges[0].Luid))
+    {
+        const DWORD lookupError = GetLastError();
+        return lookupError;
+    }
+    const BOOL adjusted =
+        AdjustTokenPrivileges(threadToken.get(), FALSE, &requested, 0, nullptr, nullptr);
+    const DWORD adjustmentError = GetLastError();
+    threadToken.reset();
+    if (!adjusted || adjustmentError != ERROR_SUCCESS)
+    {
+        return adjustmentError;
+    }
+    return action();
+}
+
 DWORD GetBrokerAccountSid(std::wstring_view accountName, std::vector<BYTE>& sid)
 {
     return LookupLocalUserSid(accountName, sid);
 }
 
 DWORD LogOnBrokerAccount(std::wstring_view accountName, const SecurePassword& password,
-    BrokerLogonToken& token, bool restrictAccess)
+    BrokerLogonToken& token, bool restrictAccess, PSID sharedLogonSid)
 {
     token.Reset();
-    if (accountName.empty() || password.characters().empty())
+    if (accountName.empty() || password.characters().empty() ||
+        (sharedLogonSid != nullptr && !IsValidSid(sharedLogonSid)))
     {
         return ERROR_INVALID_PARAMETER;
     }
@@ -348,14 +523,21 @@ DWORD LogOnBrokerAccount(std::wstring_view accountName, const SecurePassword& pa
         return accountPrivilegeError;
     }
     HANDLE rawToken = nullptr;
-    const BOOL loggedOn = LogonUserW(std::wstring(accountName).c_str(),
-        L".",
-        password.c_str(),
-        LOGON32_LOGON_INTERACTIVE,
-        LOGON32_PROVIDER_DEFAULT,
-        &rawToken);
-    const DWORD logonError = loggedOn ? ERROR_SUCCESS : GetLastError();
-    if (!loggedOn)
+    DWORD logonError = ERROR_SUCCESS;
+    if (sharedLogonSid != nullptr)
+    {
+        logonError = LogOnWithSharedLogonSid(accountName, password, sharedLogonSid, rawToken);
+    }
+    else if (!LogonUserW(std::wstring(accountName).c_str(),
+                 L".",
+                 password.c_str(),
+                 LOGON32_LOGON_INTERACTIVE,
+                 LOGON32_PROVIDER_DEFAULT,
+                 &rawToken))
+    {
+        logonError = GetLastError();
+    }
+    if (logonError != ERROR_SUCCESS)
     {
         return logonError;
     }

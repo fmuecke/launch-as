@@ -134,8 +134,12 @@ if ([string]::IsNullOrWhiteSpace($env:INCLUDE)) {
 
     $installationPath = & $vsWhere -latest -products '*' `
         -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+    $vsWhereExitCode = $LASTEXITCODE
+    if ($vsWhereExitCode -ne 0 -or [string]::IsNullOrWhiteSpace($installationPath)) {
+        throw 'Could not find Visual Studio MSVC x64 build tools.'
+    }
     $developerCommand = Join-Path $installationPath.Trim() 'Common7\Tools\VsDevCmd.bat'
-    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $developerCommand -PathType Leaf)) {
+    if (-not (Test-Path -LiteralPath $developerCommand -PathType Leaf)) {
         throw 'Could not find Visual Studio MSVC x64 build tools.'
     }
 
@@ -167,7 +171,7 @@ $nativeSourceFiles = @(
 )
 if (-not $SkipFormatting) {
     $clangFormat = Get-Command -Name 'clang-format' -CommandType Application -ErrorAction SilentlyContinue |
-        Select-Object -First 1
+    Select-Object -First 1
     if ($null -eq $clangFormat) {
         Write-Warning 'clang-format was not found on PATH; continuing without formatting native C++ sources.'
     }
@@ -222,6 +226,7 @@ if ($PackageRelease) {
     $releaseFiles = @(
         'launch-as.exe'
         'launch-as-admin.exe'
+        'launch-as-borders.exe'
         'launch-as-broker.exe'
         'launch-as-conhost.exe'
         'conpty.dll'

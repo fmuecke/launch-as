@@ -36,7 +36,7 @@ struct SessionFinishCapture
     launch_as::broker::BrokerSession* session = nullptr;
 };
 
-void CaptureSessionFinished(void* context, const launch_as::broker::BrokerRequest& request,
+DWORD CaptureSessionFinished(void* context, const launch_as::broker::BrokerRequest& request,
     launch_as::broker::BrokerSession& session, bool processTreeExited)
 {
     auto* capture = static_cast<SessionFinishCapture*>(context);
@@ -47,6 +47,7 @@ void CaptureSessionFinished(void* context, const launch_as::broker::BrokerReques
         capture->profileId = request.profileId;
         capture->session = &session;
     }
+    return processTreeExited ? ERROR_SUCCESS : ERROR_BUSY;
 }
 
 [[nodiscard]] bool TestUnconfirmedTeardownNotifiesSessionHandler()
@@ -377,7 +378,7 @@ class SessionServerThread final
                L"The broker did not dispatch through the launch handler.");
 }
 
-[[nodiscard]] bool TestWorkerReleasesHeldControlClient()
+[[nodiscard]] bool TestWorkerReleasesHeldControlClient(bool sharedLogonSid)
 {
     const std::wstring pipeName = L"\\\\.\\pipe\\launch-as-broker-held-control-test-" +
                                   std::to_wstring(GetCurrentProcessId());
@@ -404,11 +405,14 @@ class SessionServerThread final
         return false;
     }
 
-    constexpr char request[] =
+    constexpr std::string_view consoleRequest =
         R"json({"version":1,"requestId":"123e4567-e89b-12d3-a456-426614174000","operation":"launch","profileId":"LaunchAsUser","mode":"console","arguments":[],"workingDirectory":"C:\\repo","console":{"pipeIn":"\\\\.\\pipe\\launch-as-test-in","pipeOut":"\\\\.\\pipe\\launch-as-test-out","pipeResize":"\\\\.\\pipe\\launch-as-test-resize"}})json";
-    DWORD bytesWritten = 0;
-    if (!Expect(WriteFile(client.get(), request, sizeof(request) - 1, &bytesWritten, nullptr) &&
-                    bytesWritten == sizeof(request) - 1,
+    constexpr std::string_view interactiveRequest =
+        R"json({"version":1,"requestId":"123e4567-e89b-12d3-a456-426614174000","operation":"launch","profileId":"LaunchAsUser","mode":"interactive","shareLogonSid":true,"arguments":[],"workingDirectory":"C:\\repo","interactive":{"leasePipe":"\\\\.\\pipe\\launch-as-interactive-123e4567e89b12d3a456426614174000","nonce":"6f9619ff-8b86-d011-b42d-00c04fc964ff"}})json";
+    DWORD mode = PIPE_READMODE_MESSAGE;
+    if (!Expect(SetNamedPipeHandleState(client.get(), &mode, nullptr, nullptr) &&
+                    launch_as::broker::WritePipeMessage(client.get(),
+                        sharedLogonSid ? interactiveRequest : consoleRequest) == ERROR_SUCCESS,
             L"Could not send the held-control-client launch request."))
     {
         return false;
@@ -437,8 +441,13 @@ class SessionServerThread final
     const bool released = serverThread.WaitForCompletion(WorkerReleaseTimeoutMilliseconds);
     client.reset();
     static_cast<void>(serverThread.WaitForCompletion(WorkerReleaseTimeoutMilliseconds));
-    return Expect(released,
-        L"The broker worker remained occupied after a client held its control connection open.");
+    return Expect(!sharedLogonSid || launch_as::broker::ParseInteractiveCompletionResponse(
+                                         std::string_view(response.data(), bytesRead),
+                                         L"123e4567-e89b-12d3-a456-426614174000"),
+               L"The broker did not acknowledge completion for the shared-SID session.") &&
+           Expect(released,
+               L"The broker worker remained occupied after a client held its control connection "
+               L"open.");
 }
 
 } // namespace
@@ -495,7 +504,8 @@ int wmain()
     response.resize(bytesRead);
     if (!TestInteractiveModeDispatchesAuthenticatedCaller() ||
         !TestUnconfirmedTeardownNotifiesSessionHandler() ||
-        !TestSessionDestructorConfirmsProcessTreeExit() || !TestWorkerReleasesHeldControlClient() ||
+        !TestSessionDestructorConfirmsProcessTreeExit() ||
+        !TestWorkerReleasesHeldControlClient(false) || !TestWorkerReleasesHeldControlClient(true) ||
         !TestInteractiveWorkerOwnsDetachedProcessTree())
     {
         return 1;

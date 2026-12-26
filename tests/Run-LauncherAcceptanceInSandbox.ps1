@@ -39,6 +39,15 @@ $phaseLogs = @(
         LocalPath  = Join-Path $resultDirectory 'launch-as.log'
         SharedPath = Join-Path $SourceDirectory 'launch-as.log'
     }
+    foreach ($appearanceFile in @('shared-sid-appearance-result.txt',
+            'shared-sid-appearance-target.txt', 'shared-sid-appearance.png',
+            'shared-sid-appearance.stdout.txt', 'shared-sid-appearance.stderr.txt',
+            'shared-sid-appearance.exit-code.txt', 'shared-sid-appearance.log')) {
+        [PSCustomObject]@{
+            LocalPath = Join-Path $resultDirectory $appearanceFile
+            SharedPath = Join-Path $SourceDirectory $appearanceFile
+        }
+    }
 )
 $callerCredential = $null
 $callerWasAddedToAdministrators = $false
@@ -126,6 +135,12 @@ try {
         throw "Granting the Sandbox caller access to $workDirectory failed."
     }
     Copy-Item -Path (Join-Path $SourceDirectory '*') -Destination $workDirectory -Force
+
+    # ExistingLogin is the actual desktop owner; the later synthetic caller cannot prove theming.
+    & (Join-Path $workDirectory 'Invoke-SharedLogonSidAppearanceTest.ps1') `
+        -BinaryDirectory $workDirectory -ReportRoot $resultDirectory
+    Copy-GuestLogs -Logs $phaseLogs
+
     & icacls.exe $resultDirectory /grant "*$($callerUser.SID):(OI)(CI)M" | Out-Null
     if ($LASTEXITCODE -ne 0) {
         throw "Granting the Sandbox caller access to $resultDirectory failed."
@@ -177,6 +192,13 @@ try {
     & icacls.exe $workspaceParent /grant "*$($callerUser.SID):(OI)(CI)F" | Out-Null
     if ($LASTEXITCODE -ne 0) {
         throw "Granting the Sandbox caller access to $workspaceParent failed."
+    }
+
+    # Interactive AppContainer targets run the probe from here, as installed apps under
+    # Program Files are readable by all application packages.
+    & icacls.exe $workDirectory /grant '*S-1-15-2-1:(OI)(CI)RX' | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        throw "Granting AppContainer targets access to $workDirectory failed."
     }
 
     Stop-Service -Name 'launch-as-broker' -ErrorAction Stop

@@ -5,6 +5,10 @@ failed in the current console-only launch-as workflow.
 
 Related investigation: [How Codex uses MXC on Windows](MXC-SANDBOX.md).
 
+Update 2026-11-12: PSEC startup works in `--mode interactive` with
+`--allow-container-creation`, including pwsh and VS Code. See
+[ProcessContainer in interactive mode](Spike%20-%20ProcessContainer%20in%20interactive%20mode.md).
+
 ## Observed compatibility blocker
 
 The user tested the installed `wxc-exec.exe` 1.0.1 with the local configurations:

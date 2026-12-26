@@ -271,7 +271,7 @@ DWORD OpenRoot(HANDLE token, const std::filesystem::path& path,
 
 DWORD PrepareBrokerAppContainerScope(HANDLE token, const std::wstring& profileDirectory,
     const std::wstring& workspaceDirectory, const AppContainerOptions& options,
-    std::wstring& context)
+    std::wstring& context, AppContainerIdentity& identity)
 {
     std::vector<UniqueHandle> profile, workspace;
     DWORD error = OpenRoot(token, profileDirectory, profile, context);
@@ -315,7 +315,6 @@ DWORD PrepareBrokerAppContainerScope(HANDLE token, const std::wstring& profileDi
     {
         return ERROR_BAD_PATHNAME;
     }
-    AppContainerIdentity identity;
     {
         // CreateAppContainerProfile is per user, even though filesystem metadata preparation
         // below uses the broker identity after each account access check.

@@ -27,6 +27,7 @@ struct BrokerSession final
     BrokerChildProcess child;
     InteractiveDesktopLeaseConnection desktopLease;
     std::wstring workspaceAclError;
+    std::wstring appContainerSid;
 };
 
 } // namespace launch_as::broker

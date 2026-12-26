@@ -87,14 +87,12 @@ DWORD LaunchProfile(void* context, const BrokerRequest& request, const BrokerCal
                                   : application->Launch(request, caller, session);
 }
 
-void FinishProfileSession(
+DWORD FinishProfileSession(
     void* context, const BrokerRequest& request, BrokerSession& session, bool processTreeExited)
 {
     auto* application = static_cast<BrokerApplication*>(context);
-    if (application != nullptr)
-    {
-        static_cast<void>(application->FinishSession(request, session, processTreeExited));
-    }
+    return application == nullptr ? ERROR_INVALID_PARAMETER
+                                  : application->FinishSession(request, session, processTreeExited);
 }
 
 void ReapCompletedWorkers(std::vector<std::unique_ptr<BrokerPipeWorker>>& workers)

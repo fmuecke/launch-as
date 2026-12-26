@@ -6,12 +6,12 @@ cmake_minimum_required(VERSION 3.25)
 
 project(
     launch_as
-    VERSION 1.5.0
+    VERSION 1.6.0
     LANGUAGES CXX RC
 )
 
-set(LAUNCH_AS_VERSION "${PROJECT_VERSION}")
-#set(LAUNCH_AS_VERSION "${PROJECT_VERSION}-preview")
+#set(LAUNCH_AS_VERSION "${PROJECT_VERSION}")
+set(LAUNCH_AS_VERSION "${PROJECT_VERSION}-preview")
 set(LAUNCH_AS_VERSION_TWEAK 0)
 
 if(NOT WIN32)
@@ -54,6 +54,12 @@ configure_launch_as_version_resource(
     "launch-as broker administration"
     "launch-as-admin"
     "launch-as-admin.exe"
+)
+configure_launch_as_version_resource(
+    LauncherBordersVersion.rc
+    "launch-as window borders"
+    "launch-as-borders"
+    "launch-as-borders.exe"
 )
 configure_file(
     resources/LauncherVersion.h.in
@@ -134,6 +140,7 @@ endfunction()
 add_subdirectory(src/common)
 add_subdirectory(src/protocol)
 add_subdirectory(src/terminal)
+add_subdirectory(src/windowborders)
 add_subdirectory(src/launcher)
 add_subdirectory(src/conhost)
 add_subdirectory(src/broker)
@@ -215,6 +222,19 @@ add_custom_command(TARGET launch_as_conhost POST_BUILD
         "${conpty_directory}/build/native/runtimes/${conpty_architecture}/OpenConsole.exe"
         "$<TARGET_FILE_DIR:launch_as_conhost>"
     VERBATIM
+)
+
+add_executable(launch_as_borders
+    src/windowborders/launch_as_borders.cpp
+    "${CMAKE_CURRENT_BINARY_DIR}/LauncherBordersVersion.rc"
+)
+target_link_libraries(launch_as_borders PRIVATE
+    launch_as::windowborders
+    launch_as::common
+)
+configure_launch_as_target(launch_as_borders "${CMAKE_CURRENT_BINARY_DIR}")
+set_target_properties(launch_as_borders PROPERTIES
+    OUTPUT_NAME "launch-as-borders"
 )
 
 add_executable(launch_as_broker
@@ -345,6 +365,7 @@ if(BUILD_TESTING)
         src/common/WindowsCommandLine.h
     )
     target_link_libraries(LauncherBrokerPipeTests PRIVATE
+        Secur32
         launch_as::common
         Advapi32
         Userenv
@@ -385,6 +406,7 @@ if(BUILD_TESTING)
         src/common/WindowsCommandLine.h
     )
     target_link_libraries(LauncherBrokerCommandTests PRIVATE
+        Secur32
         launch_as::common
         Advapi32
         Userenv
@@ -767,6 +789,7 @@ target_link_libraries(LauncherBrokerAdminTestClient PRIVATE
         src/common/WindowsCommandLine.h
     )
     target_link_libraries(LauncherBrokerProcessLauncherTests PRIVATE
+        Secur32
         Advapi32
         Userenv
         launch_as::protocol
@@ -790,7 +813,7 @@ target_link_libraries(LauncherBrokerAdminTestClient PRIVATE
         src/broker/BrokerWriteScope.cpp
         src/broker/BrokerLogonToken.cpp
     )
-    target_link_libraries(LauncherBrokerWriteScopeTests PRIVATE launch_as::common Advapi32 Ole32)
+    target_link_libraries(LauncherBrokerWriteScopeTests PRIVATE launch_as::common Advapi32 Ole32 Secur32)
     configure_launch_as_test_target(LauncherBrokerWriteScopeTests broker common)
     target_compile_definitions(LauncherBrokerWriteScopeTests PRIVATE LAUNCH_AS_TESTING)
     add_test(NAME launcher.broker_write_scope
@@ -813,7 +836,7 @@ target_link_libraries(LauncherBrokerAdminTestClient PRIVATE
         src/broker/BrokerReadScope.cpp src/broker/BrokerLogonToken.cpp)
     configure_launch_as_test_target(LauncherBrokerReadScopeTests broker common)
     target_compile_definitions(LauncherBrokerReadScopeTests PRIVATE LAUNCH_AS_TESTING)
-    target_link_libraries(LauncherBrokerReadScopeTests PRIVATE launch_as::common Advapi32 Shell32 Ole32)
+    target_link_libraries(LauncherBrokerReadScopeTests PRIVATE launch_as::common Advapi32 Shell32 Ole32 Secur32)
     add_test(NAME launcher.broker_read_scope COMMAND "$<TARGET_FILE:LauncherBrokerReadScopeTests>")
     set_tests_properties(launcher.broker_read_scope PROPERTIES LABELS "broker;integration" TIMEOUT 60)
 
@@ -843,6 +866,7 @@ target_link_libraries(LauncherBrokerAdminTestClient PRIVATE
     target_link_libraries(LauncherInteractiveTargetProbe PRIVATE
         Advapi32
         User32
+        UxTheme
     )
     configure_launch_as_target(LauncherInteractiveTargetProbe)
 
@@ -942,6 +966,7 @@ target_link_libraries(LauncherBrokerAdminTestClient PRIVATE
         src/common/Win32Support.h
     )
     target_link_libraries(LauncherBrokerAccountProvisioningTests PRIVATE
+        Secur32
         Bcrypt
         Netapi32
         Advapi32
@@ -1022,6 +1047,16 @@ target_link_libraries(LauncherBrokerAdminTestClient PRIVATE
     set_tests_properties(launcher.manifest PROPERTIES
         LABELS "launcher;unit"
     )
+
+    add_executable(LauncherWindowBordersTests
+        tests/WindowBordersTests.cpp
+    )
+    target_link_libraries(LauncherWindowBordersTests PRIVATE launch_as::windowborders)
+    configure_launch_as_test_target(LauncherWindowBordersTests windowborders common)
+    add_dependencies(LauncherWindowBordersTests launch_as_borders)
+    add_test(NAME launcher.window_borders
+        COMMAND "$<TARGET_FILE:LauncherWindowBordersTests>" "$<TARGET_FILE:launch_as_borders>")
+    set_tests_properties(launcher.window_borders PROPERTIES LABELS "launcher;unit")
 
     add_executable(LauncherBinaryMitigationTests
         tests/BinaryMitigationTests.cpp

@@ -63,6 +63,13 @@ Integration result files contain guest stdout/stderr. Acceptance also retains
 `fixture.log`, `demand-start.log`, and `interactive-acceptance.log`, copied after each
 phase and again in `finally`.
 
+Acceptance first runs `Invoke-SharedLogonSidAppearanceTest.ps1` as the existing desktop owner,
+before provisioning the synthetic caller. It installs a temporary broker and managed account,
+verifies native theming and shared identity, and captures the window to assert orange frame
+pixels. It deletes that account and uninstalls its broker before the regular fixture starts.
+`shared-sid-appearance-result.txt` must contain `PASS`; the PNG, target report, launcher output,
+explicit exit code and transcript are retained alongside the other acceptance artifacts.
+
 Phase updates append to the acceptance transcript. The standard caller writes its
 result once, after completion and transcript cleanup. The supervisor waits for the
 process to exit before reading or copying its result and logs; it does not poll a
@@ -87,8 +94,19 @@ feasibility probe does not replace installed-service acceptance.
 The interactive target also checks named mutex creation, global event creation/opening, and
 denied access to a controlled caller-owned event. ACL probes verify the exact non-inheritable
 named-object directory grant, its removal, and preservation of overlapping leases.
+The shared-SID opt-in cases additionally verify the shared caller logon SID without AppContainer,
+access to a caller event explicitly granting its logon SID, the CLI security warning and completion, with and without
+`--allow-container-creation`. The interactive AppContainer case also repeats with explicit
+`--share-logon-sid` and must still deny that caller event. These synthetic-caller cases do not
+assert native theming or visible border colour; they require a desktop-owner run for that evidence.
 The synthetic caller receives temporary coordinator access to the session's named-object
 directory through `LauncherAcceptanceLogon.cs`; this fixture setup stays inside the guest.
+After the other scope tests, an interactive AppContainer run checks the AppContainer token, the
+shared caller logon SID and the denied caller event, opened by its NT path. It runs last because
+AppContainer launches persistently grant the account profile, and an earlier run breaks the
+`--low-integrity` write-scope check. The synthetic caller does not own the desktop, so theming is
+reported but not asserted; verify it as the signed-in user. The work directory grants all
+application packages read access for the target probe.
 
 Write-scope acceptance exercises the independent `--low-integrity` flag with and without
 Low integrity in console and interactive modes: profile/working-tree writes, Medium

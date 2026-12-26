@@ -20,7 +20,8 @@ namespace
 {
 
 [[nodiscard]] DWORD SendLaunchRequest(std::wstring requestId, const std::string& request,
-    std::wstring_view workspace, BrokerControlConnection& connection, DWORD& processId, bool log)
+    std::wstring_view workspace, BrokerControlConnection& connection, DWORD& processId, bool log,
+    std::wstring* appContainerSid = nullptr)
 {
     LaunchLog diagnostics;
     if (log)
@@ -58,7 +59,8 @@ namespace
         connection.Reset();
         return readError;
     }
-    if (broker::ParseLaunchSuccessResponse(response, connection.requestId(), processId))
+    if (broker::ParseLaunchSuccessResponse(
+            response, connection.requestId(), processId, appContainerSid))
     {
         connection.log().Record(L"client.launch_started", ERROR_SUCCESS);
         return ERROR_SUCCESS;
@@ -110,10 +112,20 @@ void BrokerControlConnection::Reset(HANDLE pipe) noexcept
 DWORD LaunchBrokerInteractive(std::wstring_view profileId, std::span<const std::wstring> arguments,
     std::wstring_view workspace, std::wstring_view leasePipe, std::wstring_view nonce,
     BrokerControlConnection& connection, DWORD& processId, bool restrictAccess, bool lowIntegrity,
-    bool log)
+    bool log, const AppContainerOptions& appContainer, bool shareLogonSid,
+    std::wstring* appContainerSid)
 {
     connection.Reset();
     processId = 0;
+    if (appContainerSid)
+    {
+        appContainerSid->clear();
+    }
+    std::wstring unusedAppContainerSid;
+    if (appContainer.enabled && !appContainerSid)
+    {
+        appContainerSid = &unusedAppContainerSid;
+    }
     std::wstring requestId;
     if (!CreateGuidString(requestId))
     {
@@ -129,11 +141,45 @@ DWORD LaunchBrokerInteractive(std::wstring_view profileId, std::span<const std::
             request,
             restrictAccess,
             lowIntegrity,
-            log))
+            log,
+            appContainer,
+            shareLogonSid))
     {
         return ERROR_INVALID_PARAMETER;
     }
-    return SendLaunchRequest(std::move(requestId), request, workspace, connection, processId, log);
+    return SendLaunchRequest(std::move(requestId),
+        request,
+        workspace,
+        connection,
+        processId,
+        log,
+        appContainer.enabled ? appContainerSid : nullptr);
+}
+
+DWORD WaitForBrokerInteractiveExit(BrokerControlConnection& connection)
+{
+    if (!connection.get())
+    {
+        return ERROR_INVALID_HANDLE;
+    }
+    std::string response;
+    const DWORD readError = broker::ReadPipeMessage(connection.get(), response);
+    connection.log().Collect();
+    if (readError != ERROR_SUCCESS)
+    {
+        return readError;
+    }
+    if (broker::ParseInteractiveCompletionResponse(response, connection.requestId()))
+    {
+        return ERROR_SUCCESS;
+    }
+    DWORD brokerError = ERROR_INVALID_DATA;
+    if (broker::ParseErrorResponse(response, connection.requestId(), brokerError) &&
+        brokerError != ERROR_SUCCESS)
+    {
+        return brokerError;
+    }
+    return ERROR_INVALID_DATA;
 }
 
 DWORD LaunchBrokerConsole(std::wstring_view profileId, std::span<const std::wstring> arguments,

@@ -9,6 +9,36 @@
 #include <array>
 #include <string>
 
+namespace
+{
+
+[[nodiscard]] DWORD WaitForInteractiveReply(std::string_view reply)
+{
+    constexpr std::wstring_view requestId = L"123e4567-e89b-12d3-a456-426614174000";
+    HANDLE read = nullptr;
+    HANDLE write = nullptr;
+    if (!CreatePipe(&read, &write, nullptr, 0))
+    {
+        return GetLastError();
+    }
+    launch_as::BrokerControlConnection connection;
+    connection.Reset(read);
+    connection.SetRequestId(std::wstring(requestId));
+    launch_as::UniqueHandle writer(write);
+    if (!reply.empty())
+    {
+        const DWORD error = launch_as::broker::WritePipeMessage(writer.get(), reply);
+        if (error != ERROR_SUCCESS)
+        {
+            return error;
+        }
+    }
+    writer.reset();
+    return launch_as::WaitForBrokerInteractiveExit(connection);
+}
+
+} // namespace
+
 int wmain()
 {
     constexpr std::wstring_view requestId = L"123e4567-e89b-12d3-a456-426614174000";
@@ -47,7 +77,18 @@ int wmain()
                        L"The interactive launch request serialized caller identity.") &&
                    Expect(invalidLaunch == ERROR_INVALID_PARAMETER && invalidProcessId == 0 &&
                               invalidConnection.get() == nullptr,
-                       L"An invalid interactive launch reached the broker path.")
+                       L"An invalid interactive launch reached the broker path.") &&
+                   Expect(WaitForInteractiveReply({}) == ERROR_BROKEN_PIPE,
+                       L"Early disconnect must fail the interactive launch.") &&
+                   Expect(WaitForInteractiveReply(launch_as::broker::BuildSuccessResponse(
+                              requestId, "completed")) == ERROR_SUCCESS,
+                       L"A matched interactive completion must succeed.") &&
+                   Expect(WaitForInteractiveReply(launch_as::broker::BuildSuccessResponse(
+                              nonce, "completed")) == ERROR_INVALID_DATA,
+                       L"A completion for another request must be rejected.") &&
+                   Expect(WaitForInteractiveReply(launch_as::broker::BuildErrorResponse(
+                              requestId, "session_teardown_failed", ERROR_BUSY)) == ERROR_BUSY,
+                       L"A broker teardown error must reach the interactive caller.")
                ? 0
                : 1;
 }

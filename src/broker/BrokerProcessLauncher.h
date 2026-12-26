@@ -47,7 +47,8 @@ class BrokerChildProcess final
         const std::wstring& executable, std::vector<wchar_t>& commandLine,
         const std::wstring& directory, BOOL inheritHandles, DWORD creationFlags,
         STARTUPINFOW& startupInfo, bool lowIntegrity, BrokerReadScope* readScope,
-        const AppContainerOptions& appContainer = {}, std::wstring* preparationContext = nullptr);
+        const AppContainerOptions& appContainer = {}, std::wstring* preparationContext = nullptr,
+        bool confineInAppContainer = false);
 
     UniqueHandle job_;
     UniqueHandle process_;
@@ -66,7 +67,8 @@ class BrokerChildProcess final
         std::span<const std::wstring> arguments, std::wstring_view workingDirectory,
         DWORD targetSessionId, std::wstring_view leasePipeName, std::wstring_view leaseNonce,
         const std::vector<BYTE>& callerLogonSid, BrokerChildProcess& child,
-        InteractiveDesktopLeaseConnection& lease, bool lowIntegrity, BrokerReadScope* readScope);
+        InteractiveDesktopLeaseConnection& lease, bool lowIntegrity, BrokerReadScope* readScope,
+        const AppContainerOptions& appContainer, bool shareLogonSid, std::wstring* appContainerSid);
 #ifdef LAUNCH_AS_TESTING
     friend DWORD LaunchBrokerChildForTesting(std::wstring_view command, BrokerChildProcess& child);
     friend DWORD LaunchQuickBrokerChildForTesting(BrokerChildProcess& child);
@@ -85,7 +87,8 @@ class BrokerChildProcess final
     DWORD targetSessionId, std::wstring_view leasePipeName, std::wstring_view leaseNonce,
     const std::vector<BYTE>& callerLogonSid, BrokerChildProcess& child,
     InteractiveDesktopLeaseConnection& lease, bool lowIntegrity = false,
-    BrokerReadScope* readScope = nullptr);
+    BrokerReadScope* readScope = nullptr, const AppContainerOptions& appContainer = {},
+    bool shareLogonSid = false, std::wstring* appContainerSid = nullptr);
 [[nodiscard]] DWORD GetTokenLogonSid(HANDLE token, std::vector<BYTE>& logonSid);
 [[nodiscard]] DWORD ValidateChildLogonSid(HANDLE process, const std::vector<BYTE>& callerLogonSid);
 [[nodiscard]] DWORD SetBrokerTokenSessionId(HANDLE token, DWORD sessionId);

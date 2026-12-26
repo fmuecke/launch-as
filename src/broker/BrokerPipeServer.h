@@ -18,10 +18,10 @@ using ConfigurationRequestHandler = DWORD (*)(void* context, const BrokerRequest
     const BrokerCallerIdentity& caller, std::vector<std::wstring>& accounts);
 using LaunchRequestHandler = DWORD (*)(void* context, const BrokerRequest& request,
     const BrokerCallerIdentity& caller, BrokerSession& session);
-using SessionFinishedHandler = void (*)(
+using SessionFinishedHandler = DWORD (*)(
     void* context, const BrokerRequest& request, BrokerSession& session, bool processTreeExited);
 
-void FinishBrokerSession(SessionFinishedHandler sessionFinishedHandler,
+DWORD FinishBrokerSession(SessionFinishedHandler sessionFinishedHandler,
     void* sessionFinishedContext, const BrokerRequest& request, BrokerSession& session,
     bool sessionStarted, bool processTreeExited);
 

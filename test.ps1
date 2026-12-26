@@ -1,4 +1,4 @@
-# Manual smoke test: verifies the broker is installed, then launches cmd.exe as LaunchAsUser.
+    # Manual smoke test: verifies the broker is installed, then launches cmd.exe as LaunchAsUser.
 # Run after .\build.ps1 and .\Setup-LaunchAs.ps1.
 # WARNING: Requires installation on the current system!
 
@@ -33,9 +33,10 @@ if (-not (Test-BrokerServiceInstalled)) {
 
 .\out\build\Release\launch-as.exe `
     --mode interactive `
-    --restrict-access `
+    --appcontainer-experimental `
     --user LaunchAsUser `
     --workspace C:\launch-as-workspace\ `
     -- 'C:\Program Files\PowerShell\7\pwsh.exe'
 
+#    --allow-container-creation `
 #    -- C:\Windows\System32\notepad.exe

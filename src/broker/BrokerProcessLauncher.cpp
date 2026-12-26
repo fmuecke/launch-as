@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <array>
 #include <filesystem>
+#include <sddl.h>
 #include <string>
 #include <userenv.h>
 #include <utility>
@@ -334,6 +335,46 @@ class ProcThreadAttributeList final
     bool initialized_ = false;
 };
 
+// CreateProcessAsUserW resolves an AppContainer's name in the creating identity's profile
+// registration, not the target's. Register the account's container name for the broker only
+// around process creation; the child uses the account's container profile.
+class CreatorAppContainerRegistration final
+{
+  public:
+    CreatorAppContainerRegistration() = default;
+    ~CreatorAppContainerRegistration()
+    {
+        if (!name_.empty())
+        {
+            static_cast<void>(DeleteAppContainerProfile(name_.c_str()));
+        }
+    }
+
+    CreatorAppContainerRegistration(const CreatorAppContainerRegistration&) = delete;
+    CreatorAppContainerRegistration& operator=(const CreatorAppContainerRegistration&) = delete;
+
+    [[nodiscard]] DWORD Register(const std::wstring& name)
+    {
+        PSID sid = nullptr;
+        const HRESULT result = CreateAppContainerProfile(
+            name.c_str(), name.c_str(), L"launch-as interactive sandbox", nullptr, 0, &sid);
+        if (SUCCEEDED(result))
+        {
+            FreeSid(sid);
+        }
+        else if (result != HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS))
+        {
+            return HRESULT_CODE(result);
+        }
+        // A registration left by an interrupted launch is reused and removed as well.
+        name_ = name;
+        return ERROR_SUCCESS;
+    }
+
+  private:
+    std::wstring name_;
+};
+
 [[nodiscard]] DWORD CreateBrokerReportPipe(
     UniqueHandle& readEnd, UniqueHandle& writeEnd, DWORD bufferSize)
 {
@@ -427,67 +468,19 @@ DWORD DisableBrokerProcessTcbPrivilege()
 
 DWORD SetBrokerTokenSessionId(HANDLE token, DWORD sessionId)
 {
-    // Session assignment runs only after caller impersonation has ended. Do not replace an
-    // existing thread identity, or enable TCB on the process token shared by other workers.
-    HANDLE existingToken = nullptr;
-    if (OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &existingToken))
-    {
-        CloseHandle(existingToken);
-        return ERROR_BAD_IMPERSONATION_LEVEL;
-    }
-    const DWORD threadTokenError = GetLastError();
-    if (threadTokenError != ERROR_NO_TOKEN)
-    {
-        return threadTokenError;
-    }
-    if (!ImpersonateSelf(SecurityImpersonation))
-    {
-        return GetLastError();
-    }
-    struct RevertOnExit final
-    {
-        ~RevertOnExit()
+    return RunWithThreadTcbPrivilege(
+        [&]() -> DWORD
         {
-            if (!RevertToSelf())
-            {
-                // Never continue a service worker with the temporary privileged identity.
-                RaiseFailFastException(nullptr, nullptr, 0);
-            }
-        }
-    } revertOnExit;
-
-    HANDLE rawThreadToken = nullptr;
-    if (!OpenThreadToken(
-            GetCurrentThread(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, TRUE, &rawThreadToken))
-    {
-        return GetLastError();
-    }
-    UniqueHandle threadToken(rawThreadToken);
-    TOKEN_PRIVILEGES requested {};
-    requested.PrivilegeCount = 1;
-    requested.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
-    if (!LookupPrivilegeValueW(nullptr, SE_TCB_NAME, &requested.Privileges[0].Luid))
-    {
-        const DWORD lookupError = GetLastError();
-        return lookupError;
-    }
-    const BOOL adjusted =
-        AdjustTokenPrivileges(threadToken.get(), FALSE, &requested, 0, nullptr, nullptr);
-    const DWORD adjustmentError = GetLastError();
-    threadToken.reset();
-    if (!adjusted || adjustmentError != ERROR_SUCCESS)
-    {
-        return adjustmentError;
-    }
 #ifdef LAUNCH_AS_TESTING
-    if (sessionAssignmentObserverForTesting != nullptr)
-    {
-        sessionAssignmentObserverForTesting();
-    }
+            if (sessionAssignmentObserverForTesting != nullptr)
+            {
+                sessionAssignmentObserverForTesting();
+            }
 #endif
-    return SetTokenInformation(token, TokenSessionId, &sessionId, sizeof(sessionId))
-               ? ERROR_SUCCESS
-               : GetLastError();
+            return SetTokenInformation(token, TokenSessionId, &sessionId, sizeof(sessionId))
+                       ? ERROR_SUCCESS
+                       : GetLastError();
+        });
 }
 
 #ifdef LAUNCH_AS_TESTING
@@ -869,10 +862,17 @@ DWORD BrokerChildProcess::CreateSuspendedInJob(HANDLE token, std::wstring_view a
     const std::wstring& executable, std::vector<wchar_t>& commandLine,
     const std::wstring& directory, BOOL inheritHandles, DWORD creationFlags,
     STARTUPINFOW& startupInfo, bool lowIntegrity, BrokerReadScope* readScope,
-    const AppContainerOptions& appContainer, std::wstring* preparationContext)
+    const AppContainerOptions& appContainer, std::wstring* preparationContext,
+    bool confineInAppContainer)
 {
+    if (confineInAppContainer &&
+        (!appContainer.enabled || (creationFlags & EXTENDED_STARTUPINFO_PRESENT) != 0))
+    {
+        return ERROR_INVALID_PARAMETER;
+    }
     // Declaration order is cleanup order on failure: terminate the process before unloading the
     // profile it was created with.
+    AppContainerIdentity container;
     LoadedUserProfile profile;
     const DWORD profileError = profile.Load(token, accountName);
     if (profileError != ERROR_SUCCESS)
@@ -931,7 +931,7 @@ DWORD BrokerChildProcess::CreateSuspendedInJob(HANDLE token, std::wstring_view a
         {
             std::wstring context;
             const DWORD error = PrepareBrokerAppContainerScope(
-                token, profileDirectory.data(), directory, appContainer, context);
+                token, profileDirectory.data(), directory, appContainer, context, container);
             if (preparationContext)
             {
                 *preparationContext = std::move(context);
@@ -942,6 +942,36 @@ DWORD BrokerChildProcess::CreateSuspendedInJob(HANDLE token, std::wstring_view a
             }
         }
     }
+    STARTUPINFOEXW confinedStartupInfo {};
+    ProcThreadAttributeList confinedAttributes;
+    CreatorAppContainerRegistration creatorRegistration;
+    if (confineInAppContainer)
+    {
+        confinedStartupInfo.StartupInfo = startupInfo;
+        confinedStartupInfo.StartupInfo.cb = sizeof(confinedStartupInfo);
+        DWORD error = confinedAttributes.Initialize(1);
+        if (error != ERROR_SUCCESS)
+        {
+            return error;
+        }
+        if (!UpdateProcThreadAttribute(confinedAttributes.get(),
+                0,
+                PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
+                container.security(),
+                sizeof(SECURITY_CAPABILITIES),
+                nullptr,
+                nullptr))
+        {
+            const DWORD attributeError = GetLastError();
+            return attributeError;
+        }
+        confinedStartupInfo.lpAttributeList = confinedAttributes.get();
+        error = creatorRegistration.Register(container.name());
+        if (error != ERROR_SUCCESS)
+        {
+            return error;
+        }
+    }
     SuspendedProcess process;
     if (!CreateProcessAsUserW(scopedToken ? scopedToken.get() : token,
             executable.c_str(),
@@ -949,10 +979,11 @@ DWORD BrokerChildProcess::CreateSuspendedInJob(HANDLE token, std::wstring_view a
             nullptr,
             nullptr,
             inheritHandles,
-            creationFlags | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT,
+            creationFlags | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT |
+                (confineInAppContainer ? EXTENDED_STARTUPINFO_PRESENT : 0),
             environment.get(),
             directory.c_str(),
-            &startupInfo,
+            confineInAppContainer ? &confinedStartupInfo.StartupInfo : &startupInfo,
             process.out()))
     {
         const DWORD processError = GetLastError();
@@ -1102,18 +1133,28 @@ DWORD LaunchBrokerInteractiveProcess(HANDLE token, std::wstring_view accountName
     std::span<const std::wstring> arguments, std::wstring_view workingDirectory,
     DWORD targetSessionId, std::wstring_view leasePipeName, std::wstring_view leaseNonce,
     const std::vector<BYTE>& callerLogonSid, BrokerChildProcess& child,
-    InteractiveDesktopLeaseConnection& lease, bool lowIntegrity, BrokerReadScope* readScope)
+    InteractiveDesktopLeaseConnection& lease, bool lowIntegrity, BrokerReadScope* readScope,
+    const AppContainerOptions& appContainer, bool shareLogonSid, std::wstring* appContainerSid)
 {
     child.Reset();
     lease.Reset();
+    if (appContainerSid)
+    {
+        appContainerSid->clear();
+    }
     if (token == nullptr || accountName.empty() || arguments.empty() || arguments.front().empty() ||
         arguments.front().find(L'"') != std::wstring::npos || workingDirectory.empty() ||
         targetSessionId == 0 || targetSessionId == MAXDWORD || leasePipeName.empty() ||
         leaseNonce.empty() || callerLogonSid.empty() ||
-        !IsValidSid(const_cast<BYTE*>(callerLogonSid.data())))
+        !IsValidSid(const_cast<BYTE*>(callerLogonSid.data())) ||
+        !IsValidAppContainerOptions(appContainer) ||
+        (appContainer.enabled && (lowIntegrity || readScope != nullptr)))
     {
         return ERROR_INVALID_PARAMETER;
     }
+    // Sharing enables theming and already provides the caller's desktop/directory access.
+    // Outside an AppContainer this deliberately also exposes caller processes and objects.
+    const bool sharesCallerLogonSid = appContainer.enabled || shareLogonSid;
     std::wstring directory;
     std::vector<UniqueHandle> workspacePath;
     const DWORD workingDirectoryError = ResolveBrokerWorkingDirectory(
@@ -1147,20 +1188,28 @@ DWORD LaunchBrokerInteractiveProcess(HANDLE token, std::wstring_view accountName
         child.Reset();
         return logonSidError;
     }
-    if (EqualSid(const_cast<BYTE*>(callerLogonSid.data()), childLogonSid.data()) != FALSE)
+    if ((EqualSid(const_cast<BYTE*>(callerLogonSid.data()), childLogonSid.data()) != FALSE) !=
+        sharesCallerLogonSid)
     {
         child.Reset();
         return ERROR_ACCESS_DENIED;
     }
-    const DWORD acquireError =
-        AcquireInteractiveDesktopLease(leasePipeName, leaseNonce, childLogonSid.data(), lease);
-    if (acquireError != ERROR_SUCCESS)
+    if (!sharesCallerLogonSid)
     {
-        child.Reset();
-        return acquireError;
+        const DWORD acquireError =
+            AcquireInteractiveDesktopLease(leasePipeName, leaseNonce, childLogonSid.data(), lease);
+        if (acquireError != ERROR_SUCCESS)
+        {
+            child.Reset();
+            return acquireError;
+        }
     }
     const auto releaseAfterFailure = [&](DWORD error)
     {
+        if (!lease)
+        {
+            return error;
+        }
         const DWORD releaseError = ReleaseInteractiveDesktopLease(lease);
         return releaseError == ERROR_SUCCESS ? error : releaseError;
     };
@@ -1183,7 +1232,10 @@ DWORD LaunchBrokerInteractiveProcess(HANDLE token, std::wstring_view accountName
         0,
         startupInfo,
         lowIntegrity,
-        readScope);
+        readScope,
+        appContainer,
+        nullptr,
+        appContainer.enabled);
     if (processError != ERROR_SUCCESS)
     {
         child.Reset();
@@ -1208,11 +1260,24 @@ DWORD LaunchBrokerInteractiveProcess(HANDLE token, std::wstring_view accountName
         sizeof(launchedSessionId),
         &returnedBytes);
     const DWORD launchedSessionError = readSession ? ERROR_SUCCESS : GetLastError();
-    childToken.reset();
+    DWORD isAppContainer = 0;
+    DWORD containerBytes = 0;
+    const BOOL readContainer = GetTokenInformation(childToken.get(),
+        TokenIsAppContainer,
+        &isAppContainer,
+        sizeof(isAppContainer),
+        &containerBytes);
+    // Sharing without confinement requires the explicit opt-in. AppContainer requests must
+    // still prove confinement even when the opt-in was also supplied.
     const bool identityMatches =
         launchedLogonSidError == ERROR_SUCCESS &&
         EqualSid(childLogonSid.data(), launchedLogonSid.data()) != FALSE &&
-        EqualSid(const_cast<BYTE*>(callerLogonSid.data()), launchedLogonSid.data()) == FALSE;
+        (!appContainer.enabled ||
+            (readContainer && containerBytes == sizeof(isAppContainer) && isAppContainer != 0)) &&
+        (sharesCallerLogonSid ? EqualSid(const_cast<BYTE*>(callerLogonSid.data()),
+                                    launchedLogonSid.data()) != FALSE
+                              : EqualSid(const_cast<BYTE*>(callerLogonSid.data()),
+                                    launchedLogonSid.data()) == FALSE);
     if (!identityMatches || launchedSessionError != ERROR_SUCCESS ||
         returnedBytes != sizeof(launchedSessionId) || launchedSessionId != targetSessionId)
     {
@@ -1221,6 +1286,31 @@ DWORD LaunchBrokerInteractiveProcess(HANDLE token, std::wstring_view accountName
                                       : launchedSessionError != ERROR_SUCCESS ? launchedSessionError
                                                                               : ERROR_ACCESS_DENIED;
         return releaseAfterFailure(validationError);
+    }
+    if (appContainer.enabled && appContainerSid)
+    {
+        std::vector<BYTE> sidBuffer;
+        DWORD sidError = QueryTokenInformation(childToken.get(), TokenAppContainerSid, sidBuffer);
+        LocalAllocation<LPWSTR> sidText;
+        if (sidError == ERROR_SUCCESS)
+        {
+            const auto* container =
+                reinterpret_cast<const TOKEN_APPCONTAINER_INFORMATION*>(sidBuffer.data());
+            if (!container->TokenAppContainer || !IsValidSid(container->TokenAppContainer))
+            {
+                sidError = ERROR_INVALID_SID;
+            }
+            else if (!ConvertSidToStringSidW(container->TokenAppContainer, sidText.address()))
+            {
+                sidError = GetLastError();
+            }
+        }
+        if (sidError != ERROR_SUCCESS)
+        {
+            child.TerminateAndWaitForExitConfirmed();
+            return releaseAfterFailure(sidError);
+        }
+        *appContainerSid = sidText.get();
     }
     return ERROR_SUCCESS;
 }

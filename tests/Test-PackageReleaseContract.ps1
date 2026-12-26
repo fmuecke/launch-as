@@ -25,6 +25,7 @@ if ($scriptText -notmatch 'Remove-ManagedOutputDirectory \$buildDirectory') {
 foreach ($fileName in @(
         'launch-as.exe',
         'launch-as-admin.exe',
+        'launch-as-borders.exe',
         'launch-as-broker.exe',
         'launch-as-conhost.exe',
         'conpty.dll',

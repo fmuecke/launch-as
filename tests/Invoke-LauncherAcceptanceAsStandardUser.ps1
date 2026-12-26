@@ -146,6 +146,11 @@ namespace LaunchAs
         -Account $TargetUser -LauncherPath $launcherPath `
         -ReportRoot (Split-Path -Parent $ResultPath)
 
+    & (Join-Path $PSScriptRoot 'Invoke-BrokerInteractiveAcceptanceTest.ps1') `
+        -Account $TargetUser -LauncherPath $launcherPath `
+        -ProbePath (Join-Path $PSScriptRoot 'LauncherInteractiveTargetProbe.exe') `
+        -ReportRoot (Split-Path -Parent $ResultPath) -AppContainer
+
     $result = @(
         'PASS'
         "Interactive acceptance passed from .\$ExpectedCaller for .\$TargetUser in Windows Sandbox."

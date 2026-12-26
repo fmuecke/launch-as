@@ -4,6 +4,7 @@
 
 #include "LaunchProcess.h"
 
+#include "AccountWindowBorders.h"
 #include "BrokerControlClient.h"
 #include "InteractiveDesktopLeaseCoordinator.h"
 #include "TerminalBridge.h"
@@ -41,7 +42,112 @@ bool PrintWorkspaceRejection(DWORD error, std::wstring_view workspace, const Opt
     }
     return false;
 }
+
+void ReportInteractiveLaunchError(
+    DWORD launchError, std::wstring_view workspace, const Options& options)
+{
+    if (PrintWorkspaceRejection(launchError, workspace, options))
+    {
+        return;
+    }
+    if (launchError == ERROR_PIPE_BUSY)
+    {
+        std::wcerr << L"The broker control pipe stayed busy while connecting.\n";
+    }
+    else if (launchError == ERROR_BUSY)
+    {
+        std::wcerr << L"The broker session limit has been reached. Wait for a session to "
+                      L"finish before starting another.\n";
+    }
+    else
+    {
+        std::wcerr << L"Could not launch the enrolled account in interactive mode: "
+                   << FormatWindowsError(launchError) << L"\n";
+    }
+}
+
+// Shared-SID targets need no desktop lease; confinement is optional only with the explicit
+// --share-logon-sid opt-in. The broker acknowledges completion after session teardown.
+ExitCode RunBrokerSharedLogonSid(const AccountIdentity& account, const Options& options,
+    std::span<const std::wstring> arguments, const std::filesystem::path& workspace,
+    const std::wstring& leasePipe, const std::wstring& nonce)
+{
+    PSID rawAccountSid = nullptr;
+    if (!ConvertStringSidToSidW(account.sid.c_str(), &rawAccountSid))
+    {
+        const DWORD sidError = GetLastError();
+        std::wcerr << L"Could not parse the account SID: " << FormatWindowsError(sidError) << L"\n";
+        return ExitFailure;
+    }
+    const auto* sidBytes = static_cast<const BYTE*>(rawAccountSid);
+    std::vector<BYTE> accountSid(sidBytes, sidBytes + GetLengthSid(rawAccountSid));
+    LocalFree(rawAccountSid);
+
+    if (options.shareLogonSid && !options.appContainer.enabled)
+    {
+        std::wcerr << L"Warning: --share-logon-sid exposes caller processes and named objects, "
+                      L"including memory reads and termination where their ACLs allow. "
+                      L"Confine untrusted workloads separately (AppContainer or validated MXC); "
+                      L"--restrict-access and --low-integrity do not restore this separation.\n";
+    }
+
+    BrokerControlConnection connection;
+    DWORD processId = 0;
+    std::wstring appContainerSid;
+    const DWORD launchError = LaunchBrokerInteractive(account.username,
+        arguments,
+        workspace.native(),
+        leasePipe,
+        nonce,
+        connection,
+        processId,
+        options.restrictAccess,
+        options.lowIntegrity,
+        options.log,
+        options.appContainer,
+        options.shareLogonSid,
+        &appContainerSid);
+    if (launchError != ERROR_SUCCESS)
+    {
+        ReportInteractiveLaunchError(launchError, workspace.native(), options);
+        return ExitFailure;
+    }
+    const auto* sessionKind = options.appContainer.enabled ? L"Interactive AppContainer"
+                                                           : L"Interactive shared-logon-SID";
+    std::wcout << sessionKind << L" session as " << account.qualifiedUsername << L" (PID "
+               << processId << L") started; theming and window borders are best effort.\n";
+    if (!appContainerSid.empty())
+    {
+        std::wcout << L"AppContainer SID: " << appContainerSid << L"\n";
+    }
+    std::wcout.flush();
+    DWORD waitError = ERROR_SUCCESS;
+    {
+        const AccountWindowBorders borders(std::move(accountSid));
+        if (!borders.running())
+        {
+            std::wcerr << L"Warning: could not start window border colouring.\n";
+        }
+        waitError = WaitForBrokerInteractiveExit(connection);
+    }
+    if (waitError == ERROR_SUCCESS)
+    {
+        connection.log().Finish();
+    }
+    connection.Reset();
+    if (waitError != ERROR_SUCCESS)
+    {
+        std::wcerr << L"Could not wait for the interactive session: "
+                   << FormatWindowsError(waitError) << L"\n";
+        return ExitFailure;
+    }
+    std::wcout << sessionKind << L" session as " << account.qualifiedUsername << L" (PID "
+               << processId << L") ended.\n";
+    return ExitSuccess;
+}
+
 } // namespace
+
 std::optional<AccountIdentity> ResolveLocalAccount(const std::wstring& username)
 {
     const std::wstring qualifiedUsername = L".\\" + username;
@@ -275,6 +381,10 @@ ExitCode RunBrokerInteractive(const AccountIdentity& account, const Options& opt
         }
     }
     const std::wstring pipeName = L"\\\\.\\pipe\\launch-as-interactive-" + pipeSuffix;
+    if (options.appContainer.enabled || options.shareLogonSid)
+    {
+        return RunBrokerSharedLogonSid(account, options, arguments, workspace, pipeName, nonce);
+    }
     HANDLE rawLeasePipe = nullptr;
     const DWORD pipeError = CreateInteractiveDesktopLeasePipe(pipeName, rawLeasePipe);
     if (pipeError != ERROR_SUCCESS)
@@ -323,24 +433,7 @@ ExitCode RunBrokerInteractive(const AccountIdentity& account, const Options& opt
 
     if (launchError != ERROR_SUCCESS)
     {
-        if (PrintWorkspaceRejection(launchError, workspace.native(), options))
-        {
-            return ExitFailure;
-        }
-        if (launchError == ERROR_PIPE_BUSY)
-        {
-            std::wcerr << L"The broker control pipe stayed busy while connecting.\n";
-        }
-        else if (launchError == ERROR_BUSY)
-        {
-            std::wcerr << L"The broker session limit has been reached. Wait for a session to "
-                          L"finish before starting another.\n";
-        }
-        else
-        {
-            std::wcerr << L"Could not launch the enrolled account in interactive mode: "
-                       << FormatWindowsError(launchError) << L"\n";
-        }
+        ReportInteractiveLaunchError(launchError, workspace.native(), options);
         return ExitFailure;
     }
     if (coordinatorError != ERROR_SUCCESS)

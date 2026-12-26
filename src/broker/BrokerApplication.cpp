@@ -58,6 +58,7 @@ void AuditRequest(BrokerAuditEvent event, WORD type, const BrokerRequest& reques
         L"callerSession=" + std::to_wstring(caller.sessionId),
         L"restrictAccess=" + std::wstring(request.restrictAccess ? L"true" : L"false"),
         L"lowIntegrity=" + std::wstring(request.lowIntegrity ? L"true" : L"false"),
+        L"shareLogonSid=" + std::wstring(request.shareLogonSid ? L"true" : L"false"),
         L"log=" + std::wstring(request.log ? L"true" : L"false"),
         L"allowContainerCreation=" +
             std::wstring(request.allowContainerCreation ? L"true" : L"false"),
@@ -345,8 +346,15 @@ DWORD BrokerApplication::Launch(
         return complete(resetError);
     }
     BrokerLogonToken token;
-    const DWORD logonError =
-        LogOnBrokerAccount(request.profileId, password, token, request.restrictAccess);
+    const bool interactiveContainer =
+        request.operation == RequestOperation::InteractiveLaunch && request.appContainer.enabled;
+    const bool shareLogonSid = request.operation == RequestOperation::InteractiveLaunch &&
+                               (interactiveContainer || request.shareLogonSid);
+    const DWORD logonError = LogOnBrokerAccount(request.profileId,
+        password,
+        token,
+        request.restrictAccess,
+        shareLogonSid ? const_cast<BYTE*>(caller.logonSid.data()) : nullptr);
     password.Clear();
     if (logonError != ERROR_SUCCESS)
     {
@@ -370,7 +378,10 @@ DWORD BrokerApplication::Launch(
             child,
             lease,
             request.lowIntegrity,
-            readScope);
+            readScope,
+            request.appContainer,
+            request.shareLogonSid,
+            interactiveContainer ? &session.appContainerSid : nullptr);
         if (launchError != ERROR_SUCCESS)
         {
             return complete(launchError);
@@ -466,7 +477,9 @@ DWORD BrokerApplication::FinishSession(
         return ERROR_BUSY;
     }
     DWORD leaseError = ERROR_SUCCESS;
-    if (request.operation == RequestOperation::InteractiveLaunch)
+    // Shared-SID launches already have desktop/directory access and take no lease.
+    if (request.operation == RequestOperation::InteractiveLaunch && !request.appContainer.enabled &&
+        !request.shareLogonSid)
     {
         leaseError = ReleaseInteractiveDesktopLease(session.desktopLease);
     }

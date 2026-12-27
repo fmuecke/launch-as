@@ -60,9 +60,10 @@ Run from the repository root in PowerShell:
 ```powershell
 .\build.ps1                         # format, configure x64, build Release
 .\build.ps1 -Configuration Debug     # build Debug
-.\build.ps1 -RunTests                # build all targets and run CTest
+.\build.ps1 -RunTests                # run the regular host CTest suite
+.\build.ps1 -RunUnrestrictedHostTests # run the ACL and token integration tests from a normal shell
 .\build.ps1 -RunSandboxTests         # run privileged tests in a disposable guest
-.\build.ps1 -RunAllTests             # run both sets, then offer guest acceptance
+.\build.ps1 -RunAllTests             # run both host suites, Sandbox integration, and guest acceptance
 .\build.ps1 -RunAcceptanceTest        # run interactive acceptance in a fresh guest
 ctest --test-dir out\build -C Release --output-on-failure
 ```

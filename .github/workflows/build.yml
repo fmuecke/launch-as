@@ -32,8 +32,7 @@ jobs:
           persist-credentials: false
 
       - name: Build, test, and package
-        # RunTests excludes elevated and interactive tests that need Windows Sandbox.
-        run: .\build.ps1 -Configuration Release -RunTests -PackageRelease -SkipFormatting
+        run: .\build.ps1 -Configuration Release -RunTests -RunUnrestrictedHostTests -PackageRelease -SkipFormatting
 
       - name: Upload release package
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

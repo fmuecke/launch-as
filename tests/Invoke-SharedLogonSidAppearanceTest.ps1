@@ -16,6 +16,7 @@ $admin = Join-Path $BinaryDirectory 'launch-as-admin.exe'
 $launcher = Join-Path $BinaryDirectory 'launch-as.exe'
 $probe = Join-Path $BinaryDirectory 'LauncherInteractiveTargetProbe.exe'
 $reportPath = Join-Path $ReportRoot 'shared-sid-appearance-target.txt'
+$finishPath = "$reportPath.finish"
 $resultPath = Join-Path $ReportRoot 'shared-sid-appearance-result.txt'
 $imagePath = Join-Path $ReportRoot 'shared-sid-appearance.png'
 $stdoutPath = Join-Path $ReportRoot 'shared-sid-appearance.stdout.txt'
@@ -65,7 +66,7 @@ try {
         throw 'The controlled caller process did not start.'
     }
 
-    $arguments = '--mode interactive --share-logon-sid --user {0} --working-directory "{1}" -- "{2}" "{3}" "{4}" 15000 "{5}" deny-caller-access {6}' -f `
+    $arguments = '--mode interactive --share-logon-sid --user {0} --working-directory "{1}" -- "{2}" "{3}" "{4}" 30000 "{5}" deny-caller-access {6}' -f `
         $account, $BinaryDirectory, $probe, $reportPath, $windowTitle, $callerEventName, $callerProcess.Id
     @('@echo off', ('"{0}" {1}' -f $launcher, $arguments),
         'set "launcherExitCode=%ERRORLEVEL%"',
@@ -78,14 +79,14 @@ try {
     do {
         $window = Get-Process | Where-Object { $_.MainWindowTitle -eq $windowTitle } |
             Select-Object -First 1
-        if ((Test-Path -LiteralPath $reportPath) -and $null -ne $window) { break }
+        $targetReport = Get-Content -LiteralPath $reportPath -Raw -ErrorAction SilentlyContinue
+        if ($targetReport -match '(?m)^probeSucceeded=(true|false)\r?$' -and $null -ne $window) { break }
         Start-Sleep -Milliseconds 100
         $process.Refresh()
     } while (-not $process.HasExited -and [DateTime]::UtcNow -lt $deadline)
-    if ($null -eq $window -or -not (Test-Path -LiteralPath $reportPath)) {
+    if ($null -eq $window -or $targetReport -notmatch '(?m)^probeSucceeded=(true|false)\r?$') {
         throw 'The appearance target did not create its report and visible window.'
     }
-    $targetReport = Get-Content -LiteralPath $reportPath -Raw
     foreach ($line in @('probeSucceeded=true', 'windowThemed=true', 'tokenAppContainer=false',
             'callerEventError=5',
             'callerProcessReadError=5', 'callerProcessTerminateError=5', 'tokenIntegrityRid=8192', "tokenLogonSid=$callerLogonSid")) {
@@ -142,9 +143,13 @@ public static class SharedSidAppearance {
     if ($orangePixels -lt 20) {
         throw "Expected the orange account border; found $orangePixels orange frame pixels."
     }
+    Set-Content -LiteralPath $finishPath -Value 'finish' -Encoding Ascii
     if (-not $process.WaitForExit(20000) -or -not (Test-Path -LiteralPath $exitCodePath) -or
         [int](Get-Content -LiteralPath $exitCodePath -Raw).Trim() -ne 0) {
         throw 'The shared-SID launcher did not complete successfully.'
+    }
+    if (-not (Select-String -LiteralPath $reportPath -Pattern '^finishAcknowledged=true$' -Quiet)) {
+        throw 'The appearance target exited without acknowledging the finish signal.'
     }
     @('PASS', 'Desktop-owner native theming and orange account border verified.',
         "orangeFramePixels=$orangePixels", $targetReport) |
@@ -157,7 +162,8 @@ catch {
 }
 finally {
     if ($null -ne $process -and -not $process.HasExited) {
-        if (-not $process.WaitForExit(20000)) {
+        Set-Content -LiteralPath $finishPath -Value 'finish' -Encoding Ascii -ErrorAction SilentlyContinue
+        if (-not $process.WaitForExit(3000)) {
             Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
             $null = $process.WaitForExit(5000)
         }
@@ -165,7 +171,7 @@ finally {
     if ($null -ne $callerProcess -and -not $callerProcess.HasExited) {
         Stop-Process -Id $callerProcess.Id -Force -ErrorAction SilentlyContinue
     }
-    Remove-Item -LiteralPath $callerProcessReadyPath -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $callerProcessReadyPath, $finishPath -Force -ErrorAction SilentlyContinue
     $callerEvent.Dispose()
     try {
         if ($created) {

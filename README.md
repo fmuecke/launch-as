@@ -408,6 +408,7 @@ clang-format; CI uses this switch to build the checked-in sources unchanged.
 .\build.ps1
 .\build.ps1 -Configuration Debug
 .\build.ps1 -RunTests
+.\build.ps1 -RunUnrestrictedHostTests
 .\build.ps1 -RunSandboxTests
 .\build.ps1 -RunAllTests
 .\build.ps1 -PackageRelease
@@ -416,23 +417,26 @@ clang-format; CI uses this switch to build the checked-in sources unchanged.
 `-PackageRelease` performs a clean Release build in `out\release-build` and writes the
 distributable `out\release\launch-as-v<version>-win64.zip` package.
 
-`-RunTests` runs every host-safe, noninteractive CTest test. The privileged audit,
+`-RunTests` runs the regular host CTest suite. `-RunUnrestrictedHostTests` runs the four
+ACL and token integration tests labelled `unrestricted-host`. Run them from a normal Windows
+shell, since restricted shells can block the permissions those tests exercise. They require no
+elevation. The privileged audit,
 account-provisioning, and service-installer executables are built but are not registered with CTest.
 `-RunSandboxTests` runs those three executables and the process launcher's session-privilege
 regression as SYSTEM inside a fresh Windows Sandbox without elevating or changing the host.
 The privilege regression starts from SYSTEM's enabled TCB state, checks the broker's startup
 adjustment, then concurrent thread-local TCB scopes and cleanup after success and failure. It is
-excluded from the process launcher's normal host-safe CTest invocation. Installed GUI acceptance
+excluded from the process launcher's host CTest invocation. Installed GUI acceptance
 also checks that the running broker's process token retains TCB in a disabled state.
 The runner downloads a pinned revision of the Windows Sandbox test helper and verifies its
 SHA-256 before import.
 
-`-RunAllTests` runs the local and automated Sandbox sets, then asks whether to run interactive
-acceptance in another fresh guest. Declining the prompt completes the automated run. Run the
-interactive workflow directly with:
+`-RunAllTests` runs both host suites, then Sandbox integration and interactive acceptance in
+separate fresh guests. Run interactive acceptance on its own with:
 
 ```powershell
 .\build.ps1 -RunAcceptanceTest
+.\build.ps1 -RunAcceptanceTest -IncludeAppearance  # also verify native theming and orange borders
 ```
 
 The acceptance runner opens a fresh Windows Sandbox and drives it without guest command entry or a
@@ -440,8 +444,8 @@ UAC prompt. The existing elevated Sandbox user creates `LaunchAsDevCaller`, temp
 Administrators so that its SID becomes the broker's authorised installer, then removes that group
 membership. A fresh standard-user logon with a real visible console runs the acceptance suite
 against the reserved `LaunchAsDevTestUser` managed account. The workflow checks console identity,
-process isolation, disconnect teardown, same-account concurrency, and one installed-service
-interactive GUI launch through the public CLI. It returns the result through the shared test
+process isolation, disconnect teardown, same-account concurrency, and installed-service
+interactive GUI launches through the public CLI. It returns the result through the shared test
 directory, restores temporary desktop permissions, and destroys the guest.
 
 No test entry point requires a broker service or managed test account on the host. Interactive

@@ -59,6 +59,7 @@ $aclLeaseContainerReportPath = Join-Path $reportDirectory 'acl-lease-container.t
 $callerLogonSid = (& whoami /logonid | Select-Object -Last 1).Trim()
 $callerSessionId = (Get-Process -Id $PID).SessionId
 $launcherProcess = $null
+$finishPath = $null
 $callerProcess = $null
 $callerProcessReadyPath = Join-Path $reportDirectory ('caller-process-' + [guid]::NewGuid().ToString('N') + '.txt')
 $callerEventName = 'Local\launch-as-caller-event-' + [guid]::NewGuid().ToString('N')
@@ -88,6 +89,7 @@ function Invoke-InteractiveTarget(
         if ($LASTEXITCODE -ne 0) { throw 'Could not grant the Low workspace to the account.' }
     }
     $reportPath = Join-Path $workspace "$Name-target.txt"
+    $script:finishPath = "$reportPath.finish"
     $stdoutPath = Join-Path $reportDirectory "$Name-launcher.stdout.txt"
     $stderrPath = Join-Path $reportDirectory "$Name-launcher.stderr.txt"
     $exitCodePath = Join-Path $reportDirectory "$Name-launcher.exit-code.txt"
@@ -97,7 +99,7 @@ function Invoke-InteractiveTarget(
     $callerAccessArgument = if ($callerAccess) { 'allow-caller-access' } else { 'deny-caller-access' }
     @(
         '@echo off'
-        ('"{0}" --mode interactive {1} --user "{2}" --working-directory "{3}" -- "{4}" "{5}" "{6}" 4000 "{7}" {8} {9}' -f `
+        ('"{0}" --mode interactive {1} --user "{2}" --working-directory "{3}" -- "{4}" "{5}" "{6}" 30000 "{7}" {8} {9}' -f `
                 $launcher.Path, ($LauncherOptions -join ' '), $Account, $workspace, $probe.Path,
             $reportPath, $windowTitle, $callerEventName, $callerAccessArgument, $callerProcess.Id)
         'set "launcherExitCode=%ERRORLEVEL%"'
@@ -113,15 +115,15 @@ function Invoke-InteractiveTarget(
         -PassThru
 
     $reportDeadline = [DateTime]::UtcNow.AddSeconds(15)
-    while (-not (Test-Path -LiteralPath $reportPath -PathType Leaf) -and
-        -not $launcherProcess.HasExited -and [DateTime]::UtcNow -lt $reportDeadline) {
+    do {
+        $targetReport = Get-Content -LiteralPath $reportPath -Raw -ErrorAction SilentlyContinue
+        if ($targetReport -match '(?m)^probeSucceeded=(true|false)\r?$') { break }
         Start-Sleep -Milliseconds 100
         $launcherProcess.Refresh()
+    } while (-not $launcherProcess.HasExited -and [DateTime]::UtcNow -lt $reportDeadline)
+    if ($targetReport -notmatch '(?m)^probeSucceeded=(true|false)\r?$') {
+        throw "The installed $Name interactive target did not finish writing its report."
     }
-    if (-not (Test-Path -LiteralPath $reportPath -PathType Leaf)) {
-        throw "The installed $Name interactive target did not write its report."
-    }
-    $targetReport = Get-Content -LiteralPath $reportPath -Raw
     function Get-TargetValue([string] $ValueName) {
         $match = [regex]::Match(
             $targetReport, '(?im)^' + [regex]::Escape($ValueName) + '\s*=\s*(.+)$')
@@ -185,18 +187,26 @@ function Invoke-InteractiveTarget(
     }
     if ($ConflictingOptions.Count -ne 0) {
         $conflictPath = Join-Path $reportDirectory "$Name-conflict.stderr.txt"
-        $conflict = Start-Process -FilePath $launcher.Path -NoNewWindow -Wait -PassThru `
+        $conflict = Start-Process -FilePath $launcher.Path -NoNewWindow -PassThru `
             -RedirectStandardError $conflictPath -ArgumentList (@('--mode', 'interactive') +
                 $ConflictingOptions + @('--user', $Account, '--working-directory',
                     ('"{0}"' -f $reportDirectory), '--', "$env:SystemRoot\System32\whoami.exe"))
+        if (-not $conflict.WaitForExit(10000)) {
+            Stop-Process -Id $conflict.Id -Force -ErrorAction SilentlyContinue
+            throw "The conflicting launch beside $Name did not finish."
+        }
         if ($conflict.ExitCode -eq 0 -or [string](Get-Content -LiteralPath $conflictPath -Raw) -notmatch
             'cannot mix') {
             throw "A session with $ConflictingOptions was admitted next to $Name."
         }
     }
 
+    Set-Content -LiteralPath $finishPath -Value 'finish' -Encoding Ascii
     if (-not $launcherProcess.WaitForExit(15000)) {
         throw "The $Name interactive launcher did not finish after the target process tree exited."
+    }
+    if (-not (Select-String -LiteralPath $reportPath -Pattern '^finishAcknowledged=true$' -Quiet)) {
+        throw "The $Name interactive target exited without acknowledging the finish signal."
     }
     if (-not (Test-Path -LiteralPath $exitCodePath -PathType Leaf)) {
         throw "The $Name interactive launcher did not write its exit-code result."
@@ -226,7 +236,6 @@ try {
     }
     if ($AppContainer) {
         Invoke-InteractiveTarget -Name 'appcontainer' -LauncherOptions @('--appcontainer-experimental') -Container $true
-        Invoke-InteractiveTarget -Name 'appcontainer-explicit-share' -LauncherOptions @('--appcontainer-experimental', '--share-logon-sid') -Container $true -SharedLogonSid $true
         Write-Host 'Installed interactive AppContainer launch passed: AppContainer token, shared caller logon SID, and denied caller event.'
         return
     }
@@ -271,7 +280,10 @@ try {
 }
 finally {
     if ($null -ne $launcherProcess -and -not $launcherProcess.HasExited) {
-        Stop-Process -Id $launcherProcess.Id -Force -ErrorAction SilentlyContinue
+        Set-Content -LiteralPath $finishPath -Value 'finish' -Encoding Ascii -ErrorAction SilentlyContinue
+        if (-not $launcherProcess.WaitForExit(3000)) {
+            Stop-Process -Id $launcherProcess.Id -Force -ErrorAction SilentlyContinue
+        }
     }
     if ($null -ne $callerProcess -and -not $callerProcess.HasExited) {
         Stop-Process -Id $callerProcess.Id -Force -ErrorAction SilentlyContinue

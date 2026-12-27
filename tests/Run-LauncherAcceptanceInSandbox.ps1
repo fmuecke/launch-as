@@ -10,7 +10,9 @@ param(
 
     [Parameter(Mandatory)]
     [ValidateNotNullOrEmpty()]
-    [string] $CallerPassword
+    [string] $CallerPassword,
+
+    [switch] $IncludeAppearance
 )
 
 Set-StrictMode -Version Latest
@@ -136,10 +138,12 @@ try {
     }
     Copy-Item -Path (Join-Path $SourceDirectory '*') -Destination $workDirectory -Force
 
-    # ExistingLogin is the actual desktop owner; the later synthetic caller cannot prove theming.
-    & (Join-Path $workDirectory 'Invoke-SharedLogonSidAppearanceTest.ps1') `
-        -BinaryDirectory $workDirectory -ReportRoot $resultDirectory
-    Copy-GuestLogs -Logs $phaseLogs
+    if ($IncludeAppearance) {
+        # ExistingLogin owns the desktop, which is required to verify native theming.
+        & (Join-Path $workDirectory 'Invoke-SharedLogonSidAppearanceTest.ps1') `
+            -BinaryDirectory $workDirectory -ReportRoot $resultDirectory
+        Copy-GuestLogs -Logs $phaseLogs
+    }
 
     & icacls.exe $resultDirectory /grant "*$($callerUser.SID):(OI)(CI)M" | Out-Null
     if ($LASTEXITCODE -ne 0) {

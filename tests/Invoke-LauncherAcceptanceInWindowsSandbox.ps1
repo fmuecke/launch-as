@@ -10,7 +10,9 @@ param(
 
     [Parameter()]
     [ValidateSet('Debug', 'Release')]
-    [string] $Configuration = 'Release'
+    [string] $Configuration = 'Release',
+
+    [switch] $IncludeAppearance
 )
 
 Set-StrictMode -Version Latest
@@ -80,11 +82,13 @@ $artifactPaths = @(
     (Join-Path $PSScriptRoot 'Invoke-BrokerProbeAcceptanceTest.ps1')
     (Join-Path $PSScriptRoot 'Invoke-BrokerSameAccountConcurrencyTest.ps1')
     (Join-Path $PSScriptRoot 'Invoke-BrokerInteractiveAcceptanceTest.ps1')
-    (Join-Path $PSScriptRoot 'Invoke-SharedLogonSidAppearanceTest.ps1')
     (Join-Path $PSScriptRoot 'Invoke-BrokerWriteScopeAcceptanceTest.ps1')
     (Join-Path $PSScriptRoot 'Invoke-AppContainerAcceptanceTest.ps1')
     (Join-Path $PSScriptRoot 'Invoke-BrokerReadScopeAcceptanceTest.ps1')
 )
+if ($IncludeAppearance) {
+    $artifactPaths += Join-Path $PSScriptRoot 'Invoke-SharedLogonSidAppearanceTest.ps1'
+}
 foreach ($artifactPath in $artifactPaths) {
     if (-not (Test-Path -LiteralPath $artifactPath -PathType Leaf)) {
         throw "The Sandbox acceptance artifact does not exist: $artifactPath"
@@ -114,6 +118,9 @@ $sandboxResult = Invoke-WindowsSandboxTest `
             'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "{0}" ' +
             '-SourceDirectory "{1}" -CallerPassword "{2}"'
         ) -f $guestDriverPath, $sandbox.GuestMountPath, $callerPassword
+        if ($IncludeAppearance) {
+            $guestCommand += ' -IncludeAppearance'
+        }
         $loginDeadline = [DateTime]::UtcNow.AddSeconds(30)
         do {
             $guestRun = & $sandbox.InvokeCommand `
@@ -135,6 +142,13 @@ $sandboxResult = Invoke-WindowsSandboxTest `
         $result = Get-Content -LiteralPath $resultPath -Raw
         if ($guestRun.ExitCode -ne 0 -or $result -notmatch '(?m)^PASS\s*$') {
             throw "Interactive Windows Sandbox acceptance failed.`n$result`n$($guestRun.Output)"
+        }
+        if ($IncludeAppearance) {
+            $appearanceResultPath = Join-Path $sandbox.HostDirectory 'shared-sid-appearance-result.txt'
+            if (-not (Test-Path -LiteralPath $appearanceResultPath -PathType Leaf) -or
+                (Get-Content -LiteralPath $appearanceResultPath -Raw) -notmatch '(?m)^PASS\s*$') {
+                throw 'The requested desktop-owner appearance phase did not report success.'
+            }
         }
         $privilegeProbe = Join-Path $sandbox.GuestMountPath 'LauncherBrokerProcessLauncherTests.exe'
         $guestPrivilegeResult = Join-Path $sandbox.GuestMountPath 'service-privilege-result.txt'

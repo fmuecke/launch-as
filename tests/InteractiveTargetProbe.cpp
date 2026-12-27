@@ -90,11 +90,6 @@ namespace
 
 LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
 {
-    if (message == WM_TIMER)
-    {
-        DestroyWindow(window);
-        return 0;
-    }
     if (message == WM_DESTROY)
     {
         PostQuitMessage(0);
@@ -227,8 +222,10 @@ int wmain(int argumentCount, wchar_t* arguments[])
     {
         return RunCallerProcess(arguments[2]);
     }
+    // Controlled access runs wait for <report>.finish, with duration as a watchdog.
     // report, title, duration, [caller event, [allow-caller-access|deny-caller-access, caller PID]]
-    const std::wstring_view callerAccess(argumentCount == 7 ? arguments[5] : L"");
+    const bool waitForFinish = argumentCount == 7;
+    const std::wstring_view callerAccess(waitForFinish ? arguments[5] : L"");
     if ((argumentCount != 4 && argumentCount != 5 && argumentCount != 7) ||
         (argumentCount == 7 && callerAccess != L"allow-caller-access" &&
             callerAccess != L"deny-caller-access"))
@@ -358,7 +355,8 @@ int wmain(int argumentCount, wchar_t* arguments[])
                          globalEventsWork && callerEventError == expectedCallerEventError &&
                          callerProcessAccessMatches && integrityError == ERROR_SUCCESS &&
                          window != nullptr;
-    std::ofstream result(std::filesystem::path(arguments[1]), std::ios::binary | std::ios::trunc);
+    const std::filesystem::path reportPath(arguments[1]);
+    std::ofstream result(reportPath, std::ios::binary | std::ios::trunc);
     if (!result)
     {
         if (window != nullptr)
@@ -389,7 +387,7 @@ int wmain(int argumentCount, wchar_t* arguments[])
     result << "tokenAppContainer=" << (appContainer ? "true" : "false") << '\n';
     result << "windowThemed=" << (themed ? "true" : "false") << '\n';
     result << "probeSucceeded=" << (success ? "true" : "false") << '\n';
-    result.flush();
+    result.close();
     if (!result.good() || !success)
     {
         if (window != nullptr)
@@ -399,17 +397,43 @@ int wmain(int argumentCount, wchar_t* arguments[])
         return ERROR_ACCESS_DENIED;
     }
 
-    if (SetTimer(window, 1, duration, nullptr) == 0)
+    const std::filesystem::path finishPath = reportPath.native() + L".finish";
+    const ULONGLONG deadline = GetTickCount64() + duration;
+    const UINT_PTR timer = SetTimer(window, 1, waitForFinish ? 50 : duration, nullptr);
+    if (timer == 0)
     {
         const DWORD timerError = GetLastError();
         DestroyWindow(window);
         return static_cast<int>(timerError);
     }
     MSG message {};
-    while (GetMessageW(&message, nullptr, 0, 0) > 0)
+    BOOL received = FALSE;
+    while ((received = GetMessageW(&message, nullptr, 0, 0)) > 0)
     {
+        if (message.message == WM_TIMER && message.hwnd == window && message.wParam == timer)
+        {
+            if (!waitForFinish)
+            {
+                DestroyWindow(window);
+                return ERROR_SUCCESS;
+            }
+            if (GetFileAttributesW(finishPath.c_str()) != INVALID_FILE_ATTRIBUTES)
+            {
+                result.open(reportPath, std::ios::binary | std::ios::app);
+                result << "finishAcknowledged=true\n";
+                result.close();
+                DestroyWindow(window);
+                return result ? ERROR_SUCCESS : ERROR_WRITE_FAULT;
+            }
+            if (GetTickCount64() >= deadline)
+            {
+                DestroyWindow(window);
+                return WAIT_TIMEOUT;
+            }
+            continue;
+        }
         TranslateMessage(&message);
         DispatchMessageW(&message);
     }
-    return ERROR_SUCCESS;
+    return received == -1 ? static_cast<int>(GetLastError()) : ERROR_SUCCESS;
 }

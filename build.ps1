@@ -16,6 +16,9 @@ param(
     [switch] $RunTests,
 
     [Parameter()]
+    [switch] $RunUnrestrictedHostTests,
+
+    [Parameter()]
     [switch] $RunAllTests,
 
     [Parameter()]
@@ -25,11 +28,18 @@ param(
     [switch] $RunAcceptanceTest,
 
     [Parameter()]
+    [switch] $IncludeAppearance,
+
+    [Parameter()]
     [switch] $PackageRelease
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+
+if ($IncludeAppearance -and -not ($RunAcceptanceTest -or $RunAllTests)) {
+    throw '-IncludeAppearance requires -RunAcceptanceTest or -RunAllTests.'
+}
 
 $projectRoot = $PSScriptRoot
 $outputDirectory = Join-Path $projectRoot 'out'
@@ -98,6 +108,7 @@ function Invoke-CtestTests {
         --test-dir $buildDirectory `
         -C $Configuration `
         $LabelOption $LabelValue `
+        --no-tests=error `
         --output-on-failure
     if ($LASTEXITCODE -ne 0) {
         throw "CTest failed with exit code $LASTEXITCODE."
@@ -113,12 +124,8 @@ function Invoke-WindowsSandboxIntegrationTests {
 function Invoke-WindowsSandboxAcceptanceTest {
     & (Join-Path $projectRoot 'tests\Invoke-LauncherAcceptanceInWindowsSandbox.ps1') `
         -BuildDirectory $buildDirectory `
-        -Configuration $Configuration
-}
-
-function Confirm-InteractiveAcceptance {
-    $answer = Read-Host 'Run the interactive acceptance test in Windows Sandbox? [y/N]'
-    return $answer -match '^(?i)y(?:es)?$'
+        -Configuration $Configuration `
+        -IncludeAppearance:$IncludeAppearance
 }
 
 $ninjaGenerator = 'Ninja Multi-Config'
@@ -204,20 +211,18 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 if ($RunTests -or $RunAllTests) {
-    Invoke-CtestTests -Description 'all non-elevated' -LabelOption '--label-exclude' -LabelValue 'elevated|interactive'
+    Invoke-CtestTests -Description 'regular host' -LabelOption '--label-exclude' -LabelValue 'elevated|interactive|unrestricted-host'
 }
 
-if ($RunAllTests) {
-    Invoke-WindowsSandboxIntegrationTests
+if ($RunUnrestrictedHostTests -or $RunAllTests) {
+    Invoke-CtestTests -Description 'unrestricted host' -LabelOption '--label-regex' -LabelValue '^unrestricted-host$'
 }
-elseif ($RunSandboxTests) {
+
+if ($RunSandboxTests -or $RunAllTests) {
     Invoke-WindowsSandboxIntegrationTests
 }
 
-if ($RunAcceptanceTest) {
-    Invoke-WindowsSandboxAcceptanceTest
-}
-elseif ($RunAllTests -and (Confirm-InteractiveAcceptance)) {
+if ($RunAcceptanceTest -or $RunAllTests) {
     Invoke-WindowsSandboxAcceptanceTest
 }
 

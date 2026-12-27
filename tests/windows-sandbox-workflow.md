@@ -10,12 +10,13 @@ framework pins, provisioning, and assertions.
 | --- | --- | --- |
 | Privileged broker integration | `.\build.ps1 -RunSandboxTests` | `out\windows-sandbox-integration` |
 | Installed-service console and GUI acceptance | `.\build.ps1 -RunAcceptanceTest` | `out\windows-sandbox-acceptance` |
-| Host tests, integration, then an acceptance prompt | `.\build.ps1 -RunAllTests` | The two roots above |
+| Acceptance with desktop-owner theming and borders | `.\build.ps1 -RunAcceptanceTest -IncludeAppearance` | `out\windows-sandbox-acceptance` |
+| Both host suites, Sandbox integration, and acceptance | `.\build.ps1 -RunAllTests` | The two roots above |
 | Interactive-session feasibility and ACL lease probes | Build, then invoke the session runner below | `out\windows-sandbox-interactive-session-probe` |
 
-`-RunAllTests` offers acceptance after the automated sets; declining leaves acceptance
-unverified. Use `.\build.ps1 -RunAllTests -RunAcceptanceTest` to include it without the
-prompt. The session probe is separate and is not included in `-RunAllTests`:
+`-RunAllTests` starts acceptance automatically after Sandbox integration. Use
+`-RunAllTests -IncludeAppearance` to include desktop-owner theming and borders. Run the
+separate interactive-session probe with these commands:
 
 ```powershell
 .\build.ps1
@@ -31,6 +32,7 @@ For current, already-built artifacts, invoke one of these host runners directly:
 
 Each takes `-BuildDirectory .\out\build -Configuration Release`; use `Debug` only with
 matching Debug artifacts. Read that runner's artifact list when a binary is missing.
+The acceptance runner also takes `-IncludeAppearance`.
 For prerequisites and formatting behavior, see [Build and test](../README.md#build-and-test).
 
 ## Guest context
@@ -63,10 +65,11 @@ Integration result files contain guest stdout/stderr. Acceptance also retains
 `fixture.log`, `demand-start.log`, and `interactive-acceptance.log`, copied after each
 phase and again in `finally`.
 
-Acceptance first runs `Invoke-SharedLogonSidAppearanceTest.ps1` as the existing desktop owner,
-before provisioning the synthetic caller. It installs a temporary broker and managed account,
-verifies native theming and shared identity, and captures the window to assert orange frame
-pixels. It deletes that account and uninstalls its broker before the regular fixture starts.
+With `-IncludeAppearance`, acceptance runs `Invoke-SharedLogonSidAppearanceTest.ps1` as the
+existing desktop owner before installing the standard caller's broker. It installs a temporary
+broker and managed account, verifies native theming and shared identity, and captures the window
+to assert orange frame pixels. It deletes that account and uninstalls its broker before the
+regular fixture starts. Include this phase for changes affecting theming or borders and for release acceptance.
 `shared-sid-appearance-result.txt` must contain `PASS`; the PNG, target report, launcher output,
 explicit exit code and transcript are retained alongside the other acceptance artifacts.
 
@@ -98,10 +101,11 @@ The shared-SID opt-in cases additionally verify the shared caller logon SID with
 A controlled caller event and process explicitly grant the caller's logon SID. By default, and with
 `--low-integrity`, the target must be denied both; with `--allow-caller-access` it must open both
 and the CLI must warn. Each case also checks the target's integrity level. Overlapping
-the two kinds of session must be rejected. The desktop-owner appearance test runs the default mode
-and asserts native theming together with those denials. The interactive AppContainer case also repeats with explicit
-`--share-logon-sid` and must still deny that caller event. These synthetic-caller cases do not
-assert native theming or visible border colour; they require a desktop-owner run for that evidence.
+the two kinds of session must be rejected. Once the checks finish, the harness signals the target
+to exit and verifies that it acknowledged the signal before teardown. The desktop-owner appearance
+test runs the default mode and asserts native theming and visible orange borders together with
+those denials. The installed AppContainer case uses implicit logon SID sharing. The launcher
+options and broker protocol tests also cover explicit `--share-logon-sid` with AppContainer.
 The synthetic caller receives temporary coordinator access to the session's named-object
 directory through `LauncherAcceptanceLogon.cs`; this fixture setup stays inside the guest.
 After the other scope tests, an interactive AppContainer run checks the AppContainer token, the

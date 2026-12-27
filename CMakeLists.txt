@@ -292,7 +292,7 @@ if(BUILD_TESTING)
     target_compile_definitions(LauncherAppContainerScopeTests PRIVATE LAUNCH_AS_TESTING)
     target_link_libraries(LauncherAppContainerScopeTests PRIVATE launch_as::common Advapi32)
     add_test(NAME launcher.appcontainer_scope COMMAND "$<TARGET_FILE:LauncherAppContainerScopeTests>")
-    set_tests_properties(launcher.appcontainer_scope PROPERTIES LABELS "broker;integration")
+    set_tests_properties(launcher.appcontainer_scope PROPERTIES LABELS "broker;integration;unrestricted-host")
 
     add_executable(LauncherAppContainerProbe tests/AppContainerProbe.cpp)
     configure_launch_as_test_target(LauncherAppContainerProbe common)
@@ -805,7 +805,7 @@ target_link_libraries(LauncherBrokerAdminTestClient PRIVATE
         COMMAND "$<TARGET_FILE:LauncherBrokerProcessLauncherTests>"
     )
     set_tests_properties(launcher.broker_process_launcher PROPERTIES
-        LABELS "broker;integration"
+        LABELS "broker;integration;unrestricted-host"
     )
 
     add_executable(LauncherBrokerWriteScopeTests
@@ -818,7 +818,7 @@ target_link_libraries(LauncherBrokerAdminTestClient PRIVATE
     target_compile_definitions(LauncherBrokerWriteScopeTests PRIVATE LAUNCH_AS_TESTING)
     add_test(NAME launcher.broker_write_scope
         COMMAND "$<TARGET_FILE:LauncherBrokerWriteScopeTests>")
-    set_tests_properties(launcher.broker_write_scope PROPERTIES LABELS "broker;integration"
+    set_tests_properties(launcher.broker_write_scope PROPERTIES LABELS "broker;integration;unrestricted-host"
         TIMEOUT 60)
 
     add_executable(LauncherBrokerWriteScopeProbe tests/BrokerWriteScopeProbe.cpp)
@@ -838,7 +838,8 @@ target_link_libraries(LauncherBrokerAdminTestClient PRIVATE
     target_compile_definitions(LauncherBrokerReadScopeTests PRIVATE LAUNCH_AS_TESTING)
     target_link_libraries(LauncherBrokerReadScopeTests PRIVATE launch_as::common Advapi32 Shell32 Ole32 Secur32)
     add_test(NAME launcher.broker_read_scope COMMAND "$<TARGET_FILE:LauncherBrokerReadScopeTests>")
-    set_tests_properties(launcher.broker_read_scope PROPERTIES LABELS "broker;integration" TIMEOUT 60)
+    set_tests_properties(launcher.broker_read_scope PROPERTIES LABELS "broker;integration;unrestricted-host"
+        TIMEOUT 60)
 
     add_executable(LauncherBrokerAuditTests
         tests/BrokerAuditTests.cpp

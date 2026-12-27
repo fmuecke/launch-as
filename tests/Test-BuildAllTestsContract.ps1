@@ -22,17 +22,18 @@ if ($scriptText -notmatch '\[switch\]\s*\$RunSandboxTests') {
 if ($scriptText -notmatch '\[switch\]\s*\$RunAcceptanceTest') {
     throw 'build.ps1 must expose the -RunAcceptanceTest switch.'
 }
-if ($scriptText -notmatch "-LabelOption '--label-exclude' -LabelValue 'elevated\|interactive'") {
-    throw 'The regular test run must continue to exclude elevated and interactive tests.'
+if ($scriptText -notmatch "-LabelOption '--label-exclude' -LabelValue 'elevated\|interactive\|unrestricted-host'") {
+    throw 'The regular test run must exclude elevated, interactive, and unrestricted-host tests.'
+}
+if ($scriptText -notmatch '\[switch\]\s*\$RunUnrestrictedHostTests' -or
+    $scriptText -notmatch '(?m)^if\s*\(\$RunUnrestrictedHostTests -or \$RunAllTests\)\s*\{\s*Invoke-CtestTests[^\r\n]*-LabelOption ''--label-regex'' -LabelValue ''\^unrestricted-host\$''') {
+    throw 'The unrestricted-host suite must run separately with -RunUnrestrictedHostTests or -RunAllTests.'
 }
 if ($scriptText -notmatch "'tests\\Invoke-BrokerIntegrationInWindowsSandbox.ps1'") {
     throw 'The sandbox test run must use the project integration-test entry point.'
 }
-if ($scriptText -notmatch '(?s)if\s*\(\$RunAllTests\).*?Invoke-WindowsSandboxIntegrationTests') {
-    throw '-RunAllTests must run the elevated integration tests in Windows Sandbox.'
-}
-if ($scriptText -notmatch '(?s)if\s*\(\$RunSandboxTests\).*?Invoke-WindowsSandboxIntegrationTests') {
-    throw '-RunSandboxTests must run the elevated integration tests in Windows Sandbox.'
+if ($scriptText -notmatch '(?m)^if\s*\(\$RunSandboxTests -or \$RunAllTests\)\s*\{\s*Invoke-WindowsSandboxIntegrationTests\s*\}') {
+    throw '-RunSandboxTests and -RunAllTests must run the elevated integration tests in Windows Sandbox.'
 }
 if ($scriptText -match 'Start-Process.*-Verb RunAs') {
     throw 'The test runner must not request host elevation.'
@@ -46,9 +47,9 @@ if ($scriptText -match '\$TargetUser\s*=\s*["'']LaunchAsUser["'']') {
 if ($scriptText -notmatch "'tests\\Invoke-LauncherAcceptanceInWindowsSandbox.ps1'") {
     throw 'Interactive acceptance must use the Windows Sandbox entry point.'
 }
-if ($scriptText -notmatch '(?s)if\s*\(\$RunAcceptanceTest\).*?Invoke-WindowsSandboxAcceptanceTest') {
-    throw '-RunAcceptanceTest must run interactive acceptance inside Windows Sandbox.'
+if ($scriptText -notmatch '(?m)^if\s*\(\$RunAcceptanceTest -or \$RunAllTests\)\s*\{\s*Invoke-WindowsSandboxAcceptanceTest\s*\}') {
+    throw '-RunAcceptanceTest and -RunAllTests must run interactive acceptance inside Windows Sandbox.'
 }
-if ($scriptText -notmatch '(?s)if\s*\(\$RunAllTests\).*?Confirm-InteractiveAcceptance.*?Invoke-WindowsSandboxAcceptanceTest') {
-    throw '-RunAllTests must offer the interactive Windows Sandbox acceptance test.'
+if ($scriptText -match '\b(Read-Host|Confirm-InteractiveAcceptance)\b') {
+    throw 'The test runner must run interactive acceptance without prompting.'
 }

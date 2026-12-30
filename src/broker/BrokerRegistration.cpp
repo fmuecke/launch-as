@@ -117,10 +117,10 @@ DWORD RegistrationService::TakeOver(std::wstring_view accountName, bool allowEna
     return enrollments_.Store(accountName, accountSid, true);
 }
 
-DWORD RegistrationService::ResetPassword(
-    std::wstring_view accountName, const SecurePassword& password) const
+DWORD RegistrationService::GetEnrolledAccountSid(
+    std::wstring_view accountName, std::vector<BYTE>& accountSid) const
 {
-    if (!IsValidBrokerAccountName(accountName) || password.characters().empty())
+    if (!IsValidBrokerAccountName(accountName))
     {
         return ERROR_INVALID_PARAMETER;
     }
@@ -134,15 +134,39 @@ DWORD RegistrationService::ResetPassword(
     {
         return ERROR_ACCESS_DENIED;
     }
-    std::vector<BYTE> currentSid;
+    accountSid = std::move(enrollment.accountSid);
+    return ERROR_SUCCESS;
+}
+
+DWORD RegistrationService::GetManagedAccountSid(
+    std::wstring_view accountName, std::vector<BYTE>& currentSid) const
+{
+    std::vector<BYTE> enrolledSid;
+    const DWORD enrollmentError = GetEnrolledAccountSid(accountName, enrolledSid);
+    if (enrollmentError != ERROR_SUCCESS)
+    {
+        return enrollmentError;
+    }
     const DWORD sidError = GetBrokerAccountSid(accountName, currentSid);
     if (sidError != ERROR_SUCCESS)
     {
         return sidError;
     }
-    if (EqualSid(enrollment.accountSid.data(), currentSid.data()) == FALSE)
+    return EqualSid(enrolledSid.data(), currentSid.data()) ? ERROR_SUCCESS : ERROR_ACCESS_DENIED;
+}
+
+DWORD RegistrationService::ResetPassword(
+    std::wstring_view accountName, const SecurePassword& password) const
+{
+    if (password.characters().empty())
     {
-        return ERROR_ACCESS_DENIED;
+        return ERROR_INVALID_PARAMETER;
+    }
+    std::vector<BYTE> sid;
+    const DWORD sidError = GetManagedAccountSid(accountName, sid);
+    if (sidError != ERROR_SUCCESS)
+    {
+        return sidError;
     }
     const std::wstring name(accountName);
     USER_INFO_1003 replacementPassword {};

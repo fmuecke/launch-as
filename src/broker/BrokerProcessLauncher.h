@@ -5,6 +5,7 @@
 #pragma once
 
 #include "AppContainerOptions.h"
+#include "BrokerAppContainerScope.h"
 #include "Win32Support.h"
 
 #include <Windows.h>
@@ -38,6 +39,8 @@ class BrokerChildProcess final
     [[nodiscard]] bool TerminateAndWaitForExit() noexcept;
     void TerminateAndWaitForExitConfirmed() noexcept;
     [[nodiscard]] bool WaitForProcessTreeExit(DWORD timeoutMilliseconds) const noexcept;
+    // Call after the job tree has exited. The destructor provides fallback cleanup.
+    [[nodiscard]] DWORD ReleaseAppContainerFilesystem() noexcept;
 
   private:
     void Reset() noexcept;
@@ -48,7 +51,8 @@ class BrokerChildProcess final
         const std::wstring& directory, BOOL inheritHandles, DWORD creationFlags,
         STARTUPINFOW& startupInfo, bool lowIntegrity, BrokerReadScope* readScope,
         const AppContainerOptions& appContainer = {}, std::wstring* preparationContext = nullptr,
-        bool confineInAppContainer = false, bool restrictCallerObjects = false);
+        bool confineInAppContainer = false, bool restrictCallerObjects = false,
+        HANDLE workspaceRoot = nullptr);
 
     UniqueHandle job_;
     UniqueHandle process_;
@@ -57,32 +61,36 @@ class BrokerChildProcess final
     HANDLE profile_ = nullptr;
     UniqueHandle exitReport_;
     UniqueHandle diagnostics_;
+    AppContainerFilesystemLease appContainerFilesystem_;
 
     friend DWORD CreateBrokerJob(BrokerChildProcess& child);
     friend DWORD LaunchBrokerConsoleHost(HANDLE token, std::wstring_view accountName,
         std::span<const std::wstring> arguments, std::wstring_view workingDirectory,
         BrokerChildProcess& child, bool lowIntegrity, BrokerReadScope* readScope,
-        const AppContainerOptions& appContainer, std::wstring* preparationContext);
+        const AppContainerOptions& appContainer, std::wstring* preparationContext,
+        HANDLE authorizedWorkspace);
     friend DWORD LaunchBrokerInteractiveProcess(HANDLE token, std::wstring_view accountName,
         std::span<const std::wstring> arguments, std::wstring_view workingDirectory,
         DWORD targetSessionId, std::wstring_view leasePipeName, std::wstring_view leaseNonce,
         const std::vector<BYTE>& callerLogonSid, BrokerChildProcess& child,
         InteractiveDesktopLeaseConnection& lease, bool lowIntegrity, BrokerReadScope* readScope,
         const AppContainerOptions& appContainer, bool shareLogonSid, std::wstring* appContainerSid,
-        bool allowCallerAccess);
+        bool allowCallerAccess, HANDLE authorizedWorkspace);
 #ifdef LAUNCH_AS_TESTING
     friend DWORD LaunchBrokerChildForTesting(std::wstring_view command, BrokerChildProcess& child);
-    friend DWORD LaunchQuickBrokerChildForTesting(BrokerChildProcess& child);
+    friend DWORD LaunchQuickBrokerChildForTesting(BrokerChildProcess& child, const DWORD* exitCode);
 #endif
 };
 
 [[nodiscard]] DWORD CreateBrokerJob(BrokerChildProcess& child);
 [[nodiscard]] DWORD ResolveBrokerWorkingDirectory(std::wstring_view workingDirectory,
-    std::wstring& resolvedDirectory, std::vector<UniqueHandle>* checkedPath = nullptr);
+    std::wstring& resolvedDirectory, std::vector<UniqueHandle>* checkedPath = nullptr,
+    HANDLE authorizedWorkspace = nullptr);
 [[nodiscard]] DWORD LaunchBrokerConsoleHost(HANDLE token, std::wstring_view accountName,
     std::span<const std::wstring> arguments, std::wstring_view workingDirectory,
     BrokerChildProcess& child, bool lowIntegrity = false, BrokerReadScope* readScope = nullptr,
-    const AppContainerOptions& appContainer = {}, std::wstring* preparationContext = nullptr);
+    const AppContainerOptions& appContainer = {}, std::wstring* preparationContext = nullptr,
+    HANDLE authorizedWorkspace = nullptr);
 [[nodiscard]] DWORD LaunchBrokerInteractiveProcess(HANDLE token, std::wstring_view accountName,
     std::span<const std::wstring> arguments, std::wstring_view workingDirectory,
     DWORD targetSessionId, std::wstring_view leasePipeName, std::wstring_view leaseNonce,
@@ -90,7 +98,7 @@ class BrokerChildProcess final
     InteractiveDesktopLeaseConnection& lease, bool lowIntegrity = false,
     BrokerReadScope* readScope = nullptr, const AppContainerOptions& appContainer = {},
     bool shareLogonSid = false, std::wstring* appContainerSid = nullptr,
-    bool allowCallerAccess = false);
+    bool allowCallerAccess = false, HANDLE authorizedWorkspace = nullptr);
 [[nodiscard]] DWORD GetTokenLogonSid(HANDLE token, std::vector<BYTE>& logonSid);
 [[nodiscard]] DWORD ValidateChildLogonSid(HANDLE process, const std::vector<BYTE>& callerLogonSid);
 [[nodiscard]] DWORD SetBrokerTokenSessionId(HANDLE token, DWORD sessionId);
@@ -100,7 +108,8 @@ class BrokerChildProcess final
 #ifdef LAUNCH_AS_TESTING
 void SetBrokerSessionAssignmentObserverForTesting(void (*observer)()) noexcept;
 void SetBrokerJobQueryFailureForTesting(bool fail) noexcept;
-[[nodiscard]] DWORD LaunchQuickBrokerChildForTesting(BrokerChildProcess& child);
+[[nodiscard]] DWORD LaunchQuickBrokerChildForTesting(
+    BrokerChildProcess& child, const DWORD* exitCode = nullptr);
 [[nodiscard]] DWORD LaunchDelayedBrokerChildForTesting(BrokerChildProcess& child);
 #endif
 

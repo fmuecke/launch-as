@@ -34,6 +34,7 @@ struct SessionFinishCapture
     bool processTreeExited = true;
     std::wstring profileId;
     launch_as::broker::BrokerSession* session = nullptr;
+    DWORD result = ERROR_SUCCESS;
 };
 
 DWORD CaptureSessionFinished(void* context, const launch_as::broker::BrokerRequest& request,
@@ -47,7 +48,7 @@ DWORD CaptureSessionFinished(void* context, const launch_as::broker::BrokerReque
         capture->profileId = request.profileId;
         capture->session = &session;
     }
-    return processTreeExited ? ERROR_SUCCESS : ERROR_BUSY;
+    return processTreeExited ? (capture ? capture->result : ERROR_SUCCESS) : ERROR_BUSY;
 }
 
 [[nodiscard]] bool TestUnconfirmedTeardownNotifiesSessionHandler()
@@ -136,6 +137,13 @@ DWORD LaunchQuickChild(void*, const launch_as::broker::BrokerRequest&,
     const launch_as::broker::BrokerCallerIdentity&, launch_as::broker::BrokerSession& session)
 {
     return launch_as::broker::LaunchQuickBrokerChildForTesting(session.child);
+}
+
+DWORD LaunchQuickConsoleChild(void*, const launch_as::broker::BrokerRequest&,
+    const launch_as::broker::BrokerCallerIdentity&, launch_as::broker::BrokerSession& session)
+{
+    const DWORD targetExitCode = 37;
+    return launch_as::broker::LaunchQuickBrokerChildForTesting(session.child, &targetExitCode);
 }
 
 DWORD LaunchDelayedChild(void*, const launch_as::broker::BrokerRequest&,
@@ -397,7 +405,15 @@ class SessionServerThread final
         return false;
     }
 
-    SessionServerThread serverThread(server.get(), stopEvent.get());
+    SessionFinishCapture finishCapture;
+    if (!sharedLogonSid)
+    {
+        finishCapture.result = ERROR_WRITE_FAULT;
+    }
+    SessionServerThread serverThread(server.get(),
+        stopEvent.get(),
+        sharedLogonSid ? LaunchQuickChild : LaunchQuickConsoleChild,
+        &finishCapture);
     launch_as::UniqueHandle client(CreateFileW(
         pipeName.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr));
     if (!Expect(static_cast<bool>(client), L"Could not connect the held-control-client test pipe."))
@@ -406,7 +422,7 @@ class SessionServerThread final
     }
 
     constexpr std::string_view consoleRequest =
-        R"json({"version":1,"requestId":"123e4567-e89b-12d3-a456-426614174000","operation":"launch","profileId":"LaunchAsUser","mode":"console","arguments":[],"workingDirectory":"C:\\repo","console":{"pipeIn":"\\\\.\\pipe\\launch-as-test-in","pipeOut":"\\\\.\\pipe\\launch-as-test-out","pipeResize":"\\\\.\\pipe\\launch-as-test-resize"}})json";
+        R"json({"version":1,"requestId":"123e4567-e89b-12d3-a456-426614174000","operation":"launch","profileId":"LaunchAsUser","mode":"console","restrictAccess":true,"arguments":[],"workingDirectory":"C:\\repo","console":{"pipeIn":"\\\\.\\pipe\\launch-as-test-in","pipeOut":"\\\\.\\pipe\\launch-as-test-out","pipeResize":"\\\\.\\pipe\\launch-as-test-resize"}})json";
     constexpr std::string_view interactiveRequest =
         R"json({"version":1,"requestId":"123e4567-e89b-12d3-a456-426614174000","operation":"launch","profileId":"LaunchAsUser","mode":"interactive","shareLogonSid":true,"arguments":[],"workingDirectory":"C:\\repo","interactive":{"leasePipe":"\\\\.\\pipe\\launch-as-interactive-123e4567e89b12d3a456426614174000","nonce":"6f9619ff-8b86-d011-b42d-00c04fc964ff"}})json";
     DWORD mode = PIPE_READMODE_MESSAGE;
@@ -441,6 +457,23 @@ class SessionServerThread final
     const bool released = serverThread.WaitForCompletion(WorkerReleaseTimeoutMilliseconds);
     client.reset();
     static_cast<void>(serverThread.WaitForCompletion(WorkerReleaseTimeoutMilliseconds));
+    if (!sharedLogonSid)
+    {
+        DWORD error = ERROR_SUCCESS;
+        DWORD targetExitCode = 0;
+        bool pending = true;
+        if (!Expect(launch_as::broker::ParseLaunchExitResponse(
+                        std::string_view(response.data(), bytesRead),
+                        L"123e4567-e89b-12d3-a456-426614174000",
+                        targetExitCode,
+                        &pending,
+                        &error) &&
+                        targetExitCode == 37 && error == ERROR_WRITE_FAULT && !pending,
+                L"The restricted console reply lost the target exit status or cleanup error."))
+        {
+            return false;
+        }
+    }
     return Expect(!sharedLogonSid || launch_as::broker::ParseInteractiveCompletionResponse(
                                          std::string_view(response.data(), bytesRead),
                                          L"123e4567-e89b-12d3-a456-426614174000"),

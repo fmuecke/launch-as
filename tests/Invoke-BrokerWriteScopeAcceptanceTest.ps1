@@ -34,7 +34,7 @@ foreach ($lowIntegrity in @($false, $true)) {
         $restriction = 'unrestricted'
         if ($lowIntegrity) { $launchOptions += '--low-integrity'; $integrity = 'low' }
         Write-Host "Testing launch flags: integrity=$integrity restriction=$restriction"
-        $output = & $LauncherPath --user $Account @launchOptions --working-directory $work -- `
+        $output = & $LauncherPath --user $Account @launchOptions --workspace $work -- `
             $probe $work $outside $integrity $restriction 2>&1
         $exitCode = $LASTEXITCODE
         $output | Write-Host
@@ -45,7 +45,7 @@ foreach ($lowIntegrity in @($false, $true)) {
         $interactiveMarker = Join-Path $work 'descendant-passed.txt'
         Remove-Item -LiteralPath $interactiveMarker -Force
         $output = & $LauncherPath --user $Account --mode interactive @launchOptions `
-            --working-directory $work -- $probe $work $outside $integrity $restriction 'descendant' 2>&1
+            --workspace $work -- $probe $work $outside $integrity $restriction 'descendant' 2>&1
         $exitCode = $LASTEXITCODE
         $output | Write-Host
         if ($exitCode -ne 0) {

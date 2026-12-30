@@ -358,14 +358,19 @@ Low integrity, write restriction nor permission to create containers restores th
 ```
 
 Error responses contain a stable reason code and a Win32 error. For a workspace ACL rejection,
-`reasonCode` may contain `workspace_acl:` followed by the user-facing folder and permission.
-The Win32 error remains `ERROR_INVALID_ACL`.
+`reasonCode` may contain `workspace_acl:` followed by the folder, account, and permissions.
+The Win32 error is `ERROR_INVALID_ACL` for unsafe rights or `ERROR_ACCESS_DENIED` for missing rights.
 
 An interactive AppContainer launch includes `appContainerSid` in its `launched` response.
 Shared-SID interactive launches, including AppContainer launches, receive a second response
 with `reasonCode` set to `completed` after the broker confirms process-tree exit and releases
 the session. That response has no `processId` or command exit code. Teardown errors return
 `session_teardown_failed` with the Win32 error. A disconnect before completion is a client error.
+If the AppContainer filesystem cleanup exceeds its synchronous budget, the broker continues cleanup
+in the background and returns `completed_cleanup_pending` for interactive launches or
+`exited_cleanup_pending` for console launches. The console reply still carries the command exit code.
+A console reply with a known command exit code also carries a nonzero `cleanupError` when teardown
+fails. The launcher reports the cleanup error and returns the command exit code.
 
 ---
 
@@ -654,9 +659,9 @@ pre-broker launcher design; Credential Manager, `register`, `--credential-mode`,
 - `launch-as.exe [run] --user <managed-local-user> [--workspace <directory>] --
   <absolute-executable> [arguments...]` is the console-launch CLI. `run` is optional. The
   client requires an existing absolute executable and, when supplied, an existing absolute
-  workspace. The workspace becomes the child's initial current directory and defaults to the
-  client's current directory. `--working-directory` remains a CLI alias. Both options populate
-  the broker's `workingDirectory` request field.
+  workspace. The workspace becomes the child's initial current directory. Restricted and
+  AppContainer launches require `--workspace`. Ordinary launches default to the client's current
+  directory. The client sends the resulting path in the broker's `workingDirectory` request field.
 - The client starts the demand-start `launch-as-broker` service and connects to its local,
   message-mode control pipe. The pipe rejects remote clients. Its DACL admits the authorised
   caller, but the service also impersonates the pipe client, captures its SID/session/integrity,

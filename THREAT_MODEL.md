@@ -39,6 +39,18 @@ deletable. The replacement check protects directory names against rename and del
 A writable workspace can still permit in-place reparse changes. The broker opens workspace
 components without following reparse points for validation and filesystem preparation.
 Both `--restrict-access` and AppContainer reject workspaces at or below the managed user's profile.
+Both require an explicit workspace path with a valid ACL. Only the authenticated elevated
+administrator can provision or revoke a workspace grant. SYSTEM applies durable root grants
+directly to the managed account SID and propagates their inheritance on checked descendant handles.
+Revocation requires the account's broker sessions to finish. The broker tracks sessions by SID
+across account name variants and records workspace directory identities and original grants in
+its protected data directory. Revocation can resolve a renamed directory by identity. Existing
+handles and independent Windows grants can still permit access.
+The broker checks for namespace changes during revocation and keeps cleanup pending if the
+workspace changes during the walk.
+Objects that leave the workspace, become multiply linked, or acquire protected ACLs can retain
+account grants. An identical inherited entry carried in from outside the tree can be removed
+when the workspace's inheritance is revoked.
 The independent `--low-integrity` flag lowers integrity to Low. Both flags can be combined.
 
 In console mode, `--appcontainer-experimental` instead applies Windows AppContainer security capabilities to
@@ -50,19 +62,25 @@ session objects; objects that also grant all application packages remain reachab
 terminates a target that is not an AppContainer in the caller's session, and takes no desktop
 lease. The default capability list is empty; explicit capabilities
 expand access, and network capabilities can authorize DNS-service requests. It cannot combine
-with the other token restriction flags. The broker persistently grants the container identity
-inheritable Modify access on the managed profile and selected workspace roots. Integrity
-labels remain unchanged; the package grant permits writes to Medium-integrity files, but an
-explicit inheritable Medium label can still block new-file creation. Profiles and grants are
-keyed by account, workspace path and resolved capabilities. Existing Windows AppContainer grants
-remain effective. Preparation rejects reparse roots and ancestors and verifies the managed
-account's read/write/execute access before changing the pinned root ACL with broker permissions.
-Windows propagates permissions to existing descendants on every launch while the broker
-impersonates the managed account; descendant updates use the account's ordinary metadata rights.
-New children inherit normally. Files the account cannot update may need their owner's preparation.
-Protected child ACLs and explicit denies remain effective. Hard links share an ACL, so propagation
-where the account has metadata rights can expose a file through names outside the workspace.
-This is not an exact path allowlist. ACL changes persist after exit.
+with the other token restriction flags. The broker leases inheritable Modify access on the
+managed profile and selected workspace roots, plus non-inheriting traverse and read-attributes
+access on the profile's parent. Each grant is shared by directory and package SID and released
+after the last job using it exits. The AppContainer profile persists and is keyed by account,
+workspace path and resolved capabilities. Explicit inheritable Medium labels can still block
+new-file creation. Existing Windows AppContainer grants remain effective.
+Preparation verifies the managed account's read/write/execute access on the registered
+workspace handle before changing its ACL. The broker checks the path against that
+directory identity without following reparse points before and after suspended process creation.
+The SYSTEM broker updates each descendant on a handle opened relative to its pinned parent.
+It skips reparse points, multiply linked files, and protected child ACLs. Each update adds or
+removes the package ACE on that object and preserves existing denies. Setup limits the
+walk's size and duration. Cleanup traverses deeper trees in bounded batches, with ACL
+edits locked one object at a time. The broker repeats cleanup if names change during the walk
+and defers remaining batches when teardown reaches its budget or another operation holds the ACL
+lock. New children inherit normally. Objects
+can retain grants if they leave the tree, acquire another hard link, or become protected.
+Objects moved into the tree during the lease can lose matching independently inherited package
+grants. Abrupt broker termination can leave grants behind.
 External WFP policy and separately prepared loopback exemptions remain the
 network boundary. A reachable service resolving attacker-controlled names on behalf of the
 workload can still provide an exfiltration path. Never run unrelated unconfined programs as the

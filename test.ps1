@@ -1,5 +1,7 @@
-    # Manual smoke test: verifies the broker is installed, then launches cmd.exe as LaunchAsUser.
-# Run after .\build.ps1 and .\Setup-LaunchAs.ps1.
+# Manual smoke test: verifies the broker is installed, then launches cmd.exe as LaunchAsUser.
+# Run .\build.ps1 and .\Setup-LaunchAs.ps1 first. Create C:\launch-as-workspace, then
+# provision it once from an elevated PowerShell:
+# .\out\build\Release\launch-as-admin.exe workspace provision LaunchAsUser C:\launch-as-workspace
 # WARNING: Requires installation on the current system!
 
 function Test-BrokerServiceInstalled {
@@ -38,5 +40,6 @@ if (-not (Test-BrokerServiceInstalled)) {
     --workspace C:\launch-as-workspace\ `
     -- 'C:\Program Files\PowerShell\7\pwsh.exe'
 
+#    --share-logon-sid `
 #    --allow-container-creation `
 #    -- C:\Windows\System32\notepad.exe

@@ -1,1 +1,1 @@
-.\out\build\Release\launch-as.exe --mode interactive --allow-container-creation --share-logon-sid --user AgentSandbox --working-directory C:\AgentSandbox\ -- "C:\Program Files\wxc\wxc-exec.exe" --config "c:\Program Files\agent-win-sandbox\wxc.config"
+.\out\build\Release\launch-as.exe --mode interactive --allow-container-creation --share-logon-sid --user AgentSandbox --workspace C:\AgentSandbox\ -- "C:\Program Files\wxc\wxc-exec.exe" --config "c:\Program Files\agent-win-sandbox\wxc.config"

@@ -18,9 +18,11 @@ namespace launch_as
 {
 namespace
 {
+constexpr std::wstring_view CleanupPendingWarning =
+    L"AppContainer filesystem cleanup continues in the broker.\n";
 
 [[nodiscard]] DWORD SendLaunchRequest(std::wstring requestId, const std::string& request,
-    std::wstring_view workspace, BrokerControlConnection& connection, DWORD& processId, bool log,
+    BrokerControlConnection& connection, DWORD& processId, bool log, std::wstring* workspaceError,
     std::wstring* appContainerSid = nullptr)
 {
     LaunchLog diagnostics;
@@ -70,19 +72,10 @@ namespace
     if (broker::ParseErrorResponse(response, connection.requestId(), brokerError, &reason))
     {
         connection.log().Record(L"client.launch_failed", brokerError);
-        if (brokerError == ERROR_INVALID_ACL)
+        constexpr std::wstring_view prefix = L"workspace_acl:";
+        if (workspaceError && reason.starts_with(prefix))
         {
-            constexpr std::wstring_view prefix = L"workspace_acl:";
-            if (reason.starts_with(prefix))
-            {
-                std::wcerr << L"Error: Workspace has unsafe access rights.\n"
-                           << std::wstring_view(reason).substr(prefix.size()) << L"\n";
-            }
-            else
-            {
-                std::wcerr << L"Could not validate the ACL for workspace '" << workspace << L"': "
-                           << FormatWindowsError(brokerError) << L"\n";
-            }
+            *workspaceError = reason.substr(prefix.size());
         }
         connection.Reset();
         return brokerError;
@@ -113,10 +106,14 @@ DWORD LaunchBrokerInteractive(std::wstring_view profileId, std::span<const std::
     std::wstring_view workspace, std::wstring_view leasePipe, std::wstring_view nonce,
     BrokerControlConnection& connection, DWORD& processId, bool restrictAccess, bool lowIntegrity,
     bool log, const AppContainerOptions& appContainer, bool shareLogonSid,
-    std::wstring* appContainerSid, bool allowCallerAccess)
+    std::wstring* appContainerSid, bool allowCallerAccess, std::wstring* workspaceError)
 {
     connection.Reset();
     processId = 0;
+    if (workspaceError)
+    {
+        workspaceError->clear();
+    }
     if (appContainerSid)
     {
         appContainerSid->clear();
@@ -150,10 +147,10 @@ DWORD LaunchBrokerInteractive(std::wstring_view profileId, std::span<const std::
     }
     return SendLaunchRequest(std::move(requestId),
         request,
-        workspace,
         connection,
         processId,
         log,
+        workspaceError,
         appContainer.enabled ? appContainerSid : nullptr);
 }
 
@@ -170,8 +167,14 @@ DWORD WaitForBrokerInteractiveExit(BrokerControlConnection& connection)
     {
         return readError;
     }
-    if (broker::ParseInteractiveCompletionResponse(response, connection.requestId()))
+    bool cleanupPending = false;
+    if (broker::ParseInteractiveCompletionResponse(
+            response, connection.requestId(), &cleanupPending))
     {
+        if (cleanupPending)
+        {
+            std::wcerr << CleanupPendingWarning;
+        }
         return ERROR_SUCCESS;
     }
     DWORD brokerError = ERROR_INVALID_DATA;
@@ -186,10 +189,15 @@ DWORD WaitForBrokerInteractiveExit(BrokerControlConnection& connection)
 DWORD LaunchBrokerConsole(std::wstring_view profileId, std::span<const std::wstring> arguments,
     std::wstring_view workspace, const TerminalPipeNames& pipes, bool inheritCursor,
     BrokerControlConnection& connection, DWORD& processId, bool restrictAccess, bool lowIntegrity,
-    bool log, const AppContainerOptions& appContainer, bool allowContainerCreation)
+    bool log, const AppContainerOptions& appContainer, bool allowContainerCreation,
+    std::wstring* workspaceError)
 {
     connection.Reset();
     processId = 0;
+    if (workspaceError)
+    {
+        workspaceError->clear();
+    }
     std::wstring requestId;
     if (!CreateGuidString(requestId))
     {
@@ -213,7 +221,8 @@ DWORD LaunchBrokerConsole(std::wstring_view profileId, std::span<const std::wstr
     {
         return ERROR_INVALID_PARAMETER;
     }
-    return SendLaunchRequest(std::move(requestId), request, workspace, connection, processId, log);
+    return SendLaunchRequest(
+        std::move(requestId), request, connection, processId, log, workspaceError);
 }
 
 DWORD WaitForBrokerConsoleExit(
@@ -232,8 +241,20 @@ DWORD WaitForBrokerConsoleExit(
     {
         return readError;
     }
-    if (broker::ParseLaunchExitResponse(response, connection.requestId(), exitCode))
+    bool cleanupPending = false;
+    DWORD cleanupError = ERROR_SUCCESS;
+    if (broker::ParseLaunchExitResponse(
+            response, connection.requestId(), exitCode, &cleanupPending, &cleanupError))
     {
+        if (cleanupPending)
+        {
+            std::wcerr << CleanupPendingWarning;
+        }
+        if (cleanupError != ERROR_SUCCESS)
+        {
+            std::wcerr << L"Broker session cleanup failed: " << FormatWindowsError(cleanupError)
+                       << L'\n';
+        }
         connection.log().Finish();
         return ERROR_SUCCESS;
     }

@@ -32,8 +32,8 @@ void PrintUsage()
   interactive mode, through launch-as-broker. Create or take over the account first with the
   elevated launch-as-admin command. The client never accepts or stores passwords.
 
-  The workspace becomes the child process's initial current directory. By default, the
-  launcher uses its own current directory.
+  The workspace becomes the child's initial current directory. Specify it for restricted
+  and AppContainer launches. Ordinary launches default to the caller's current directory.
 
   --restrict-access uses a write-restricted token and temporarily denies other local folders.
   Read access remains available to Windows, Program Files, the profile, and the workspace.
@@ -65,8 +65,8 @@ void PrintUsage()
 
   --appcontainer-experimental confines the command and descendants, with zero capabilities by default.
   Repeat --appcontainer-capability to grant Windows capability names or S-1-15-3-... SIDs.
-  Grants propagate through the profile and workspace using the managed account's metadata rights.
-  Existing files the account cannot update need owner preparation; protected ACLs are preserved.
+  The broker leases package access on eligible profile and workspace contents.
+  Protected ACLs, reparse points, and multiply linked files are skipped.
   Integrity labels are unchanged. The container SID is printed for permission setup.
   The printed container identity depends on account, workspace and capabilities.
   Loopback access must be prepared separately; network capabilities can enable DNS-service access.
@@ -181,7 +181,7 @@ std::optional<Options> ParseOptions(std::span<wchar_t*> arguments)
         {
             options.appContainer.capabilities.emplace_back(value);
         }
-        else if (name == L"--workspace" || name == L"--working-directory")
+        else if (name == L"--workspace")
         {
             options.workspace = value;
         }

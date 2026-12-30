@@ -21,15 +21,16 @@
 namespace
 {
 [[nodiscard]] DWORD ForwardManagementRequest(launch_as::broker::RequestOperation operation,
-    std::wstring_view accountName, bool force, std::vector<std::wstring>* accounts)
+    std::wstring_view accountName, bool force, std::vector<std::wstring>* accounts,
+    std::wstring_view workspace = {})
 {
     std::wstring requestId;
     if (!launch_as::CreateGuidString(requestId))
     {
         return ERROR_GEN_FAILURE;
     }
-    const std::string request =
-        launch_as::broker::BuildManagementRequest(operation, requestId, accountName, force);
+    const std::string request = launch_as::broker::BuildManagementRequest(
+        operation, requestId, accountName, force, workspace);
 
     HANDLE rawPipe = nullptr;
     const DWORD openError = launch_as::broker::OpenBrokerControlPipe(rawPipe);
@@ -52,10 +53,11 @@ namespace
     }
     if (operation == launch_as::broker::RequestOperation::List)
     {
-        return accounts != nullptr &&
-                       launch_as::broker::ParseListResponse(response, requestId, *accounts)
-                   ? ERROR_SUCCESS
-                   : ERROR_INVALID_DATA;
+        if (accounts != nullptr &&
+            launch_as::broker::ParseListResponse(response, requestId, *accounts))
+        {
+            return ERROR_SUCCESS;
+        }
     }
     if (response == launch_as::broker::BuildSuccessResponse(
                         requestId, launch_as::broker::RequestOperationSuccessReason(operation)))
@@ -63,8 +65,14 @@ namespace
         return ERROR_SUCCESS;
     }
     DWORD brokerError = ERROR_INVALID_DATA;
-    if (launch_as::broker::ParseErrorResponse(response, requestId, brokerError))
+    std::wstring reason;
+    if (launch_as::broker::ParseErrorResponse(response, requestId, brokerError, &reason))
     {
+        const auto detail = reason.find(L':');
+        if (detail != std::wstring::npos && accounts != nullptr)
+        {
+            accounts->push_back(reason.substr(detail + 1));
+        }
         return brokerError;
     }
     return ERROR_INVALID_DATA;
@@ -97,15 +105,59 @@ void PrintUsage()
     list                            Show owned accounts.
     forget <account> [--force]      Deregister it; leave the Windows account unchanged.
     delete <account> [--force]      Delete an owned account after its sessions end.
+    workspace provision <account> <path>    Grant workspace access to the account.
+    workspace revoke <account> <path>       Remove the account's workspace grant.
 
-install, uninstall, create, forget, and delete require elevation.
+install, uninstall, create, forget, delete, workspace provision, and workspace revoke require elevation.
 uninstall, create <account> --takeover, forget, and delete require consent; --force skips the prompt.
 
 )usage";
 }
 
+int RunWorkspaceCommand(int argumentCount, wchar_t* arguments[])
+{
+    using launch_as::broker::RequestOperation;
+    if (argumentCount != 5 || !launch_as::broker::IsValidBrokerAccountName(arguments[3]))
+    {
+        PrintUsage();
+        return ERROR_INVALID_PARAMETER;
+    }
+    const std::wstring_view command(arguments[2]);
+    RequestOperation operation;
+    if (command == L"provision")
+    {
+        operation = RequestOperation::WorkspaceProvision;
+    }
+    else if (command == L"revoke")
+    {
+        operation = RequestOperation::WorkspaceRevoke;
+    }
+    else
+    {
+        PrintUsage();
+        return ERROR_INVALID_PARAMETER;
+    }
+    std::vector<std::wstring> lines;
+    const DWORD error =
+        ForwardManagementRequest(operation, arguments[3], false, &lines, arguments[4]);
+    if (error != ERROR_SUCCESS)
+    {
+        for (const auto& line : lines)
+        {
+            std::wcerr << line << L'\n';
+        }
+        std::wcerr << L"Workspace " << command << L" failed: "
+                   << launch_as::FormatWindowsError(error) << L'\n';
+    }
+    return static_cast<int>(error);
+}
+
 int RunConfigurationCommand(int argumentCount, wchar_t* arguments[])
 {
+    if (argumentCount >= 2 && std::wstring_view(arguments[1]) == L"workspace")
+    {
+        return RunWorkspaceCommand(argumentCount, arguments);
+    }
     if (argumentCount == 2 && std::wstring_view(arguments[1]) == L"install")
     {
         const DWORD installationError = launch_as::broker::InstallBrokerService();
@@ -232,8 +284,9 @@ int RunConfigurationCommand(int argumentCount, wchar_t* arguments[])
         const launch_as::broker::RequestOperation operation =
             takeOverExisting ? launch_as::broker::RequestOperation::TakeOver
                              : launch_as::broker::RequestOperation::Create;
+        std::vector<std::wstring> details;
         const DWORD configurationError =
-            ForwardManagementRequest(operation, accountName, forced, nullptr);
+            ForwardManagementRequest(operation, accountName, forced, &details);
         if (configurationError == ERROR_SUCCESS)
         {
             std::wcout << (takeOverExisting ? L"Took over " : L"Created ") << accountName << L".\n";
@@ -245,6 +298,10 @@ int RunConfigurationCommand(int argumentCount, wchar_t* arguments[])
         }
         else
         {
+            for (const auto& detail : details)
+            {
+                std::wcerr << detail << L'\n';
+            }
             std::wcerr << L"Broker " << (takeOverExisting ? L"takeover" : L"create") << L" failed: "
                        << launch_as::FormatWindowsError(configurationError) << L"\n";
         }

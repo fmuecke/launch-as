@@ -8,6 +8,7 @@
 #include "BrokerCallerPolicy.h"
 #include "BrokerLogonToken.h"
 #include "BrokerPassword.h"
+#include "BrokerWorkspaceAccess.h"
 #include "Win32Support.h"
 
 #include <Windows.h>
@@ -100,12 +101,6 @@ const std::vector<BYTE>& BrokerApplication::authorizedCallerSid() const noexcept
     return authorizedCallerSid_;
 }
 
-bool BrokerApplication::AccountNameLess::operator()(
-    const std::wstring& left, const std::wstring& right) const noexcept
-{
-    return _wcsicmp(left.c_str(), right.c_str()) < 0;
-}
-
 void BrokerApplication::ScopeLog::Join(std::wstring_view requestId)
 {
     std::lock_guard lock(mutex);
@@ -134,7 +129,8 @@ void BrokerApplication::ScopeLog::Record(
     }
 }
 
-bool BrokerApplication::TryReserveSession(const BrokerRequest& request, BrokerReadScope*& readScope)
+bool BrokerApplication::TryReserveSession(
+    const BrokerRequest& request, const std::vector<BYTE>& sid, BrokerReadScope*& readScope)
 {
     const auto& accountName = request.profileId;
     std::lock_guard lock(sessionMutex_);
@@ -142,7 +138,7 @@ bool BrokerApplication::TryReserveSession(const BrokerRequest& request, BrokerRe
     {
         return false;
     }
-    const auto existing = sessionsByAccount_.find(std::wstring(accountName));
+    const auto existing = sessionsByAccount_.find(sid);
     if (existing != sessionsByAccount_.end() &&
         (existing->second.count >= MaximumConcurrentSessionsPerAccount ||
             (existing->second.readScope != nullptr) != request.restrictAccess ||
@@ -153,7 +149,7 @@ bool BrokerApplication::TryReserveSession(const BrokerRequest& request, BrokerRe
     {
         return false;
     }
-    auto& sessions = sessionsByAccount_[std::wstring(accountName)];
+    auto& sessions = sessionsByAccount_[sid];
     if (request.restrictAccess && !sessions.readScope)
     {
         sessions.readScope = std::make_unique<BrokerReadScope>();
@@ -186,10 +182,10 @@ bool BrokerApplication::TryReserveSession(const BrokerRequest& request, BrokerRe
     return true;
 }
 
-DWORD BrokerApplication::ReleaseSession(const BrokerRequest& request)
+DWORD BrokerApplication::ReleaseSession(const BrokerRequest& request, const BrokerSession& session)
 {
     std::lock_guard lock(sessionMutex_);
-    const auto existing = sessionsByAccount_.find(request.profileId);
+    const auto existing = sessionsByAccount_.find(session.accountSid);
     if (existing == sessionsByAccount_.end() || existing->second.count == 0)
     {
         return ERROR_SUCCESS;
@@ -218,11 +214,60 @@ DWORD BrokerApplication::ReleaseSession(const BrokerRequest& request)
     return ERROR_SUCCESS;
 }
 
-bool BrokerApplication::HasActiveSession(std::wstring_view accountName)
+bool BrokerApplication::HasActiveSession(const std::vector<BYTE>& sid)
 {
     std::lock_guard lock(sessionMutex_);
-    const auto existing = sessionsByAccount_.find(std::wstring(accountName));
-    return existing != sessionsByAccount_.end();
+    return sessionsByAccount_.contains(sid);
+}
+
+DWORD BrokerApplication::ConfigureWorkspace(const BrokerRequest& request, bool elevated,
+    std::vector<std::wstring>& lines, std::unique_lock<std::mutex>& launchLock)
+{
+    const bool provision = request.operation == RequestOperation::WorkspaceProvision;
+    if (!elevated)
+    {
+        return ERROR_ELEVATION_REQUIRED;
+    }
+    std::vector<BYTE> sid;
+    DWORD error = registration_.GetEnrolledAccountSid(request.profileId, sid);
+    if (error != ERROR_SUCCESS)
+    {
+        return error;
+    }
+    if (workspaceChanges_.contains(sid))
+    {
+        return ERROR_BUSY;
+    }
+    if (HasActiveSession(sid))
+    {
+        lines.emplace_back(
+            L"Close the managed account's active sessions before changing workspace access.");
+        return ERROR_BUSY;
+    }
+    SecurePassword password;
+    if (provision)
+    {
+        error = GenerateBrokerPassword(password);
+        if (error == ERROR_SUCCESS)
+        {
+            error = registration_.ResetPassword(request.profileId, password);
+        }
+        if (error != ERROR_SUCCESS)
+        {
+            return error;
+        }
+    }
+    workspaceChanges_.insert(sid);
+    const auto finish = [&](const std::vector<BYTE>* account)
+    {
+        launchLock.lock();
+        workspaceChanges_.erase(*account);
+    };
+    const std::unique_ptr<const std::vector<BYTE>, decltype(finish)> operation(&sid, finish);
+    launchLock.unlock();
+    return provision ? ProvisionBrokerWorkspace(
+                           sid.data(), request.profileId, password, request.workingDirectory, lines)
+                     : RevokeBrokerWorkspace(sid.data(), request.workingDirectory, lines);
 }
 
 DWORD BrokerApplication::Configure(const BrokerRequest& request, const BrokerCallerIdentity& caller,
@@ -242,7 +287,12 @@ DWORD BrokerApplication::Configure(const BrokerRequest& request, const BrokerCal
     {
         return complete(ERROR_ACCESS_DENIED);
     }
-    std::lock_guard launchLock(launchMutex_);
+    std::unique_lock launchLock(launchMutex_);
+    if (request.operation == RequestOperation::WorkspaceProvision ||
+        request.operation == RequestOperation::WorkspaceRevoke)
+    {
+        return complete(ConfigureWorkspace(request, caller.isElevated, accounts, launchLock));
+    }
     if (request.operation == RequestOperation::List)
     {
         return complete(registration_.List(accounts));
@@ -255,19 +305,26 @@ DWORD BrokerApplication::Configure(const BrokerRequest& request, const BrokerCal
     {
         return complete(registration_.Create(request.profileId));
     }
-    if (request.operation == RequestOperation::TakeOver)
+    if (request.operation == RequestOperation::TakeOver ||
+        request.operation == RequestOperation::Forget ||
+        request.operation == RequestOperation::Delete)
     {
-        return complete(registration_.TakeOver(request.profileId, request.force));
-    }
-    if (request.operation == RequestOperation::Forget)
-    {
-        return complete(registration_.Forget(request.profileId));
-    }
-    if (request.operation == RequestOperation::Delete)
-    {
-        return complete(HasActiveSession(request.profileId)
-                            ? ERROR_BUSY
-                            : registration_.Delete(request.profileId));
+        std::vector<BYTE> sid;
+        const DWORD sidError = registration_.GetEnrolledAccountSid(request.profileId, sid);
+        if (sidError == ERROR_SUCCESS && workspaceChanges_.contains(sid))
+        {
+            return complete(ERROR_BUSY);
+        }
+        if (request.operation == RequestOperation::TakeOver)
+        {
+            return complete(registration_.TakeOver(request.profileId, request.force));
+        }
+        if (request.operation == RequestOperation::Forget)
+        {
+            return complete(registration_.Forget(request.profileId));
+        }
+        return complete(
+            HasActiveSession(sid) ? ERROR_BUSY : registration_.Delete(request.profileId));
     }
     return complete(ERROR_INVALID_PARAMETER);
 }
@@ -277,21 +334,37 @@ DWORD BrokerApplication::Launch(
 {
     BrokerChildProcess& child = session.child;
     BrokerReadScope* readScope = nullptr;
+    std::wstring workspaceFailurePath;
     bool sessionReserved = false;
+    std::unique_lock launchLock(launchMutex_, std::defer_lock);
     const auto complete = [&](DWORD result)
     {
-        const std::wstring scopePath =
-            result != ERROR_SUCCESS && readScope != nullptr ? readScope->failurePath() : L"";
+        const std::wstring scopePath = result != ERROR_SUCCESS && readScope != nullptr
+                                           ? readScope->failurePath()
+                                           : workspaceFailurePath;
         if (result != ERROR_SUCCESS && sessionReserved)
         {
-            if (result == ERROR_INVALID_ACL && readScope != nullptr &&
-                !readScope->workspaceAclError().empty())
+            if (readScope != nullptr)
             {
                 session.workspaceAclError =
-                    readScope->workspaceAclError() + L" to '" + request.profileId + L"'.";
+                    readScope->WorkspaceAclDiagnostic(result, request.profileId);
+            }
+            if (request.appContainer.enabled)
+            {
+                launchLock.unlock();
             }
             child.TerminateAndWaitForExitConfirmed();
-            const DWORD restoreError = ReleaseSession(request);
+            const DWORD leaseError = child.ReleaseAppContainerFilesystem();
+            if (leaseError != ERROR_SUCCESS)
+            {
+                LogLaunchAction(request.requestId,
+                    request.profileId,
+                    leaseError == ERROR_IO_PENDING ? L"appcontainer.filesystem.cleanup.pending"
+                                                   : L"appcontainer.filesystem.release.failed",
+                    {},
+                    leaseError);
+            }
+            const DWORD restoreError = ReleaseSession(request, session);
             if (restoreError != ERROR_SUCCESS)
             {
                 result = restoreError;
@@ -327,12 +400,19 @@ DWORD BrokerApplication::Launch(
     {
         return complete(ERROR_INVALID_PARAMETER);
     }
-    if (!TryReserveSession(request, readScope))
+    launchLock.lock();
+    const DWORD sidError =
+        registration_.GetManagedAccountSid(request.profileId, session.accountSid);
+    if (sidError != ERROR_SUCCESS)
+    {
+        return complete(sidError);
+    }
+    if (workspaceChanges_.contains(session.accountSid) ||
+        !TryReserveSession(request, session.accountSid, readScope))
     {
         return complete(ERROR_BUSY);
     }
     sessionReserved = true;
-    std::lock_guard launchLock(launchMutex_);
     if (readScope != nullptr)
     {
         readScope->ClearFailurePath();
@@ -369,6 +449,34 @@ DWORD BrokerApplication::Launch(
     {
         return complete(logonError);
     }
+    std::vector<UniqueHandle> workspacePins;
+    std::wstring checkedWorkspace;
+    if (request.restrictAccess || request.appContainer.enabled)
+    {
+        const DWORD error = OpenBrokerWorkspace(token.get(),
+            request.profileId,
+            request.workingDirectory,
+            workspacePins,
+            checkedWorkspace);
+        if (error != ERROR_SUCCESS)
+        {
+            return complete(error);
+        }
+    }
+    const auto& launchDirectory =
+        checkedWorkspace.empty() ? request.workingDirectory : checkedWorkspace;
+    if (request.appContainer.enabled)
+    {
+        BrokerReadScope validation;
+        const DWORD error = validation.ValidateWorkspace(token.get(), workspacePins, true);
+        if (error != ERROR_SUCCESS)
+        {
+            workspaceFailurePath = validation.failurePath();
+            session.workspaceAclError = validation.WorkspaceAclDiagnostic(error, request.profileId);
+            return complete(error);
+        }
+    }
+    const HANDLE authorizedWorkspace = workspacePins.empty() ? nullptr : workspacePins.back().get();
     if (request.log)
     {
         LogLaunchAction(request.requestId, request.profileId, L"launch.account_logged_on");
@@ -379,7 +487,7 @@ DWORD BrokerApplication::Launch(
         const DWORD launchError = LaunchBrokerInteractiveProcess(token.get(),
             request.profileId,
             request.arguments,
-            request.workingDirectory,
+            launchDirectory,
             caller.sessionId,
             request.interactive.leasePipe,
             request.interactive.nonce,
@@ -391,7 +499,8 @@ DWORD BrokerApplication::Launch(
             request.appContainer,
             request.shareLogonSid,
             interactiveContainer ? &session.appContainerSid : nullptr,
-            request.allowCallerAccess);
+            request.allowCallerAccess,
+            authorizedWorkspace);
         if (launchError != ERROR_SUCCESS)
         {
             return complete(launchError);
@@ -439,12 +548,13 @@ DWORD BrokerApplication::Launch(
     const DWORD launchError = LaunchBrokerConsoleHost(token.get(),
         request.profileId,
         conhostArguments,
-        request.workingDirectory,
+        launchDirectory,
         child,
         request.lowIntegrity,
         readScope,
         request.appContainer,
-        &preparationContext);
+        &preparationContext,
+        authorizedWorkspace);
     if (launchError != ERROR_SUCCESS)
     {
         if (request.appContainer.enabled && !preparationContext.empty())
@@ -486,14 +596,14 @@ DWORD BrokerApplication::FinishSession(
             EVENTLOG_ERROR_TYPE, BrokerAuditEvent::SessionTeardownFailed, fields));
         return ERROR_BUSY;
     }
-    DWORD leaseError = ERROR_SUCCESS;
+    DWORD leaseError = session.child.ReleaseAppContainerFilesystem();
     // Shared-SID launches already have desktop/directory access and take no lease.
     if (request.operation == RequestOperation::InteractiveLaunch && !request.appContainer.enabled &&
         !request.shareLogonSid)
     {
         leaseError = ReleaseInteractiveDesktopLease(session.desktopLease);
     }
-    const DWORD restoreError = ReleaseSession(request);
+    const DWORD restoreError = ReleaseSession(request, session);
     if (restoreError != ERROR_SUCCESS)
     {
         leaseError = restoreError;
@@ -502,7 +612,7 @@ DWORD BrokerApplication::FinishSession(
     {
         LogLaunchAction(request.requestId, request.profileId, L"session.closed", {}, leaseError);
     }
-    if (leaseError != ERROR_SUCCESS)
+    if (leaseError != ERROR_SUCCESS && leaseError != ERROR_IO_PENDING)
     {
         const std::array<std::wstring, 4> fields {
             L"operation=launch",

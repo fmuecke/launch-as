@@ -26,6 +26,10 @@ add_library(launch_as_broker_core STATIC
     BrokerLogonToken.h
     BrokerWriteScope.cpp
     BrokerWriteScope.h
+    BrokerWorkspaceAccess.cpp
+    BrokerWorkspaceAccess.h
+    BrokerWorkspaceCatalog.cpp
+    BrokerWorkspaceCatalog.h
     BrokerReadScope.cpp
     BrokerReadScope.h
     BrokerPassword.cpp
@@ -48,7 +52,9 @@ target_link_libraries(launch_as_broker_core
         launch_as::protocol
     PRIVATE
         launch_as::common
+        Netapi32
         Secur32
         Shell32
         Ole32
+        Userenv
 )

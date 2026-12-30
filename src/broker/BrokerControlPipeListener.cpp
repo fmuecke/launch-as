@@ -4,6 +4,7 @@
 
 #include "BrokerControlPipeListener.h"
 
+#include "BrokerAppContainerScope.h"
 #include "BrokerAudit.h"
 #include "BrokerControlPipe.h"
 #include "BrokerPipeServer.h"
@@ -12,7 +13,10 @@
 
 #include <Windows.h>
 #include <array>
+#include <chrono>
+#include <condition_variable>
 #include <memory>
+#include <mutex>
 #include <sddl.h>
 #include <thread>
 #include <utility>
@@ -238,6 +242,25 @@ DWORD BuildBrokerControlPipeDacl(const std::vector<BYTE>& authorizedCallerSid, s
 DWORD RunBrokerControlPipeListener(
     HANDLE stopEvent, BrokerApplication& application, std::wstring_view controlPipeDacl)
 {
+    std::jthread cleanupWorker(
+        [](std::stop_token stop)
+        {
+            std::mutex mutex;
+            std::unique_lock lock(mutex);
+            std::condition_variable_any wake;
+            bool more = false;
+            while (!stop.stop_requested())
+            {
+                if (!more)
+                {
+                    wake.wait_for(lock, stop, std::chrono::seconds(1), [] { return false; });
+                }
+                if (!stop.stop_requested())
+                {
+                    more = AppContainerFilesystemLease::RetryPendingCleanup();
+                }
+            }
+        });
     std::vector<std::unique_ptr<BrokerPipeWorker>> workers;
     bool firstInstance = true;
     DWORD serviceExitCode = ERROR_SUCCESS;
@@ -292,7 +315,7 @@ DWORD RunBrokerControlPipeListener(
                 DWORD ignored = 0;
                 static_cast<void>(GetOverlappedResult(pipe.get(), &overlapped, &ignored, TRUE));
                 ReapCompletedWorkers(workers);
-                if (workers.empty())
+                if (workers.empty() && !AppContainerFilesystemLease::HasPendingCleanup())
                 {
                     return serviceExitCode;
                 }

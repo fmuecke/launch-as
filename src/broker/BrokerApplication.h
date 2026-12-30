@@ -39,12 +39,6 @@ class BrokerApplication final
         const BrokerRequest& request, BrokerSession& session, bool processTreeExited);
 
   private:
-    struct AccountNameLess
-    {
-        [[nodiscard]] bool operator()(
-            const std::wstring& left, const std::wstring& right) const noexcept;
-    };
-
     // Request routing has the same lifetime as the account scope, independently of any client.
     struct ScopeLog
     {
@@ -67,15 +61,21 @@ class BrokerApplication final
         std::unique_ptr<BrokerReadScope> readScope;
         std::shared_ptr<ScopeLog> log;
     };
-    [[nodiscard]] bool TryReserveSession(const BrokerRequest& request, BrokerReadScope*& readScope);
-    [[nodiscard]] DWORD ReleaseSession(const BrokerRequest& request);
-    [[nodiscard]] bool HasActiveSession(std::wstring_view accountName);
+    [[nodiscard]] bool TryReserveSession(
+        const BrokerRequest& request, const std::vector<BYTE>& sid, BrokerReadScope*& readScope);
+    [[nodiscard]] DWORD ReleaseSession(const BrokerRequest& request, const BrokerSession& session);
+    [[nodiscard]] bool HasActiveSession(const std::vector<BYTE>& sid);
+    [[nodiscard]] DWORD ConfigureWorkspace(const BrokerRequest& request, bool elevated,
+        std::vector<std::wstring>& lines, std::unique_lock<std::mutex>& launchLock);
 
     std::vector<BYTE> authorizedCallerSid_;
     RegistrationService registration_;
     std::mutex launchMutex_;
     std::mutex sessionMutex_;
-    std::map<std::wstring, AccountSessions, AccountNameLess> sessionsByAccount_;
+    // Access workspaceChanges_ under launchMutex_. Workspace operations release it while
+    // editing the filesystem, but continue to exclude launches and account changes by SID.
+    std::set<std::vector<BYTE>> workspaceChanges_;
+    std::map<std::vector<BYTE>, AccountSessions> sessionsByAccount_;
     std::size_t sessionCount_ = 0;
 };
 

@@ -569,6 +569,10 @@ std::wstring_view RequestOperationName(RequestOperation operation) noexcept
         return L"forget";
     case RequestOperation::Delete:
         return L"delete";
+    case RequestOperation::WorkspaceProvision:
+        return L"workspace_provision";
+    case RequestOperation::WorkspaceRevoke:
+        return L"workspace_revoke";
     }
     return L"unknown";
 }
@@ -602,6 +606,10 @@ std::string_view RequestOperationSuccessReason(RequestOperation operation) noexc
         return "forgotten";
     case RequestOperation::Delete:
         return "deleted";
+    case RequestOperation::WorkspaceProvision:
+        return "workspace_provisioned";
+    case RequestOperation::WorkspaceRevoke:
+        return "workspace_revoked";
     }
     return "unknown";
 }
@@ -620,12 +628,16 @@ std::string_view RequestOperationFailureReason(RequestOperation operation) noexc
         return "forget_failed";
     case RequestOperation::Delete:
         return "delete_failed";
+    case RequestOperation::WorkspaceProvision:
+        return "workspace_provision_failed";
+    case RequestOperation::WorkspaceRevoke:
+        return "workspace_revoke_failed";
     }
     return "invalid_request";
 }
 
 std::string BuildManagementRequest(RequestOperation operation, std::wstring_view requestId,
-    std::wstring_view profileId, bool force)
+    std::wstring_view profileId, bool force, std::wstring_view workspace)
 {
     std::string request = "{\"version\":1,\"requestId\":";
     AppendJsonString(request, requestId);
@@ -639,6 +651,11 @@ std::string BuildManagementRequest(RequestOperation operation, std::wstring_view
     if (force)
     {
         request += ",\"force\":true";
+    }
+    if (!workspace.empty())
+    {
+        request += ",\"workingDirectory\":";
+        AppendJsonString(request, workspace);
     }
     request += '}';
     return request;
@@ -936,6 +953,20 @@ ParseResult ParseBrokerRequest(std::string_view message, BrokerRequest& request)
         (request.appContainer.enabled && (request.lowIntegrity || request.restrictAccess)))
     {
         return ParseResult::InvalidRequest;
+    }
+    const bool workspaceProvision = operationName == L"workspace_provision";
+    const bool workspaceRevoke = operationName == L"workspace_revoke";
+    if (workspaceProvision || workspaceRevoke)
+    {
+        if (!profile || !workingDirectory || mode || arguments || console || interactive || force ||
+            restrictAccess || lowIntegrity || log || appContainer || capabilities ||
+            allowContainerCreation || shareLogonSid || allowCallerAccess)
+        {
+            return ParseResult::InvalidRequest;
+        }
+        request.operation = workspaceProvision ? RequestOperation::WorkspaceProvision
+                                               : RequestOperation::WorkspaceRevoke;
+        return ParseResult::Success;
     }
     if (operationName == L"list")
     {
@@ -1306,40 +1337,79 @@ bool ParseLaunchSuccessResponse(std::string_view response, std::wstring_view req
     return true;
 }
 
-bool ParseInteractiveCompletionResponse(std::string_view response, std::wstring_view requestId)
+bool ParseInteractiveCompletionResponse(
+    std::string_view response, std::wstring_view requestId, bool* cleanupPending)
 {
-    return ParseResponse(response,
+    std::wstring reason;
+    const bool parsed = ParseResponse(
+        response,
         requestId,
         L"ok",
-        L"completed",
+        {},
         ERROR_SUCCESS,
         nullptr,
-        [](std::wstring_view, JsonReader&) { return false; });
+        [](std::wstring_view, JsonReader&) { return false; },
+        &reason);
+    const bool pending = parsed && reason == L"completed_cleanup_pending";
+    if (cleanupPending)
+    {
+        *cleanupPending = pending;
+    }
+    return pending || (parsed && reason == L"completed");
 }
 
-std::string BuildLaunchExitResponse(std::wstring_view requestId, DWORD exitCode)
+std::string BuildLaunchExitResponse(
+    std::wstring_view requestId, DWORD exitCode, bool cleanupPending, DWORD cleanupError)
 {
     std::string response = "{\"version\":1,\"requestId\":";
     AppendJsonString(response, requestId);
     response += ",\"status\":\"ok\",\"exitCode\":" + std::to_string(exitCode);
-    response += ",\"reasonCode\":\"exited\",\"win32Error\":0}";
+    response += cleanupPending ? ",\"reasonCode\":\"exited_cleanup_pending\",\"win32Error\":0"
+                               : ",\"reasonCode\":\"exited\",\"win32Error\":0";
+    if (cleanupError != ERROR_SUCCESS && !cleanupPending)
+    {
+        response += ",\"cleanupError\":" + std::to_string(cleanupError);
+    }
+    response += '}';
     return response;
 }
 
-bool ParseLaunchExitResponse(
-    std::string_view response, std::wstring_view requestId, DWORD& exitCode)
+bool ParseLaunchExitResponse(std::string_view response, std::wstring_view requestId,
+    DWORD& exitCode, bool* cleanupPending, DWORD* cleanupError)
 {
     exitCode = 0;
     bool exit = false;
-    const bool parsed = ParseResponse(response,
+    bool cleanup = false;
+    DWORD parsedCleanupError = ERROR_SUCCESS;
+    std::wstring reason;
+    const bool parsed = ParseResponse(
+        response,
         requestId,
         L"ok",
-        L"exited",
+        {},
         ERROR_SUCCESS,
         nullptr,
-        [&exitCode, &exit](std::wstring_view name, JsonReader& reader)
-        { return name == L"exitCode" && FirstSeen(exit) && reader.Unsigned(exitCode); });
-    if (!parsed || !exit)
+        [&](std::wstring_view name, JsonReader& reader)
+        {
+            if (name == L"exitCode")
+            {
+                return FirstSeen(exit) && reader.Unsigned(exitCode);
+            }
+            return name == L"cleanupError" && FirstSeen(cleanup) &&
+                   reader.Unsigned(parsedCleanupError) && parsedCleanupError != ERROR_SUCCESS;
+        },
+        &reason);
+    const bool pending = parsed && exit && !cleanup && reason == L"exited_cleanup_pending";
+    const bool valid = pending || (parsed && exit && reason == L"exited");
+    if (cleanupPending)
+    {
+        *cleanupPending = pending;
+    }
+    if (cleanupError)
+    {
+        *cleanupError = valid ? parsedCleanupError : ERROR_SUCCESS;
+    }
+    if (!valid)
     {
         exitCode = 0;
         return false;

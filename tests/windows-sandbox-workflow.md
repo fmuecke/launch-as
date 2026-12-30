@@ -80,12 +80,17 @@ live result file. A timeout terminates the process and waits for exit before col
 
 ## Coverage and maintenance
 
+The elevated acceptance fixture tests ACL provisioning on supplied paths, access after broker
+restart, revocation after the last job, and ACL preservation outside the managed inheritance.
+The later non-elevated restricted and AppContainer tests also use administrator-managed ACLs.
+
 AppContainer console checks exercise zero capabilities, a capability name and its equivalent SID,
 Low process integrity, writes to Medium-labelled workspace files without relabelling,
-profile writes, outside/junction and previous-workspace denial, shared hard-link ACL behavior,
-broker grants on Modify-only workspace roots, automatic propagation to account-owned existing
-workspace and profile contents, and unchanged protected-child and foreign-owned hard-link ACLs,
-new-file inheritance and repeated propagation to account-owned moved-in files,
+profile writes, outside/junction denial, workspace ACL validation, unchanged hard-link ACLs,
+broker grants on Modify-only workspace roots, SYSTEM propagation to existing caller-owned
+and managed-account-owned contents, and unchanged protected-child ACLs,
+new-file inheritance, repeated propagation to account-owned moved-in files, cleanup of
+profile-parent, profile and workspace grants on exit,
 preservation of explicit inheritable Medium labels (new-file creation remains denied),
 parent-process memory/handle access denial, DNS-service API denial, descendant confinement,
 `cmd.exe`, invalid SIDs and protected workspaces. The native probe runs from its prepared workspace. It does
@@ -109,9 +114,8 @@ options and broker protocol tests also cover explicit `--share-logon-sid` with A
 The synthetic caller receives temporary coordinator access to the session's named-object
 directory through `LauncherAcceptanceLogon.cs`; this fixture setup stays inside the guest.
 After the other scope tests, an interactive AppContainer run checks the AppContainer token, the
-shared caller logon SID and the denied caller event, opened by its NT path. It runs last because
-AppContainer launches persistently grant the account profile, and an earlier run breaks the
-`--low-integrity` write-scope check. The synthetic caller does not own the desktop, so theming is
+shared caller logon SID, the denied caller event opened by its NT path, and removal of the
+traversal and workspace grants. The synthetic caller does not own the desktop, so theming is
 reported but not asserted; verify it as the signed-in user. The work directory grants all
 application packages read access for the target probe.
 
@@ -124,7 +128,7 @@ and descendant inheritance.
 Access restriction (`--restrict-access`) is tested with and without `--low-integrity` in
 console and interactive modes. Read-scope acceptance covers descendant
 inheritance, long-name lookup for profile/worktree paths, protected-child and junction denial,
-profile/worktree writes, two concurrent interactive sessions with different working directories,
+profile/worktree writes, two concurrent interactive sessions sharing the same workspace,
 mixed-mode rejection, restoration after the last close, and failed-launch restoration.
 It runs only in the disposable guest.
 Read-restricted identity checks query the native token and run `whoami`. The token retains

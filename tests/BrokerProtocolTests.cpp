@@ -290,6 +290,29 @@ int wmain()
     {
         return 1;
     }
+    for (const bool restrictAccess : {false, true})
+    {
+        std::string encoded;
+        const launch_as::AppContainerOptions container {.enabled = !restrictAccess};
+        if (!Expect(!launch_as::broker::BuildConsoleLaunchRequest(
+                        L"123e4567-e89b-12d3-a456-426614174000",
+                        L"LaunchAsUser",
+                        scopeArguments,
+                        {},
+                        L"\\\\.\\pipe\\launch-as-scope-in",
+                        L"\\\\.\\pipe\\launch-as-scope-out",
+                        L"\\\\.\\pipe\\launch-as-scope-resize",
+                        false,
+                        encoded,
+                        restrictAccess,
+                        false,
+                        false,
+                        container),
+                L"A confined launch accepted a missing workspace."))
+        {
+            return 1;
+        }
+    }
     for (const bool allowContainerCreation : {false, true})
     {
         std::string encoded;
@@ -736,6 +759,29 @@ int wmain()
     }
     constexpr std::wstring_view workspaceDetail = L"Folder 'C:\\my workspace' grants DELETE.";
     constexpr std::wstring_view requestId = L"123e4567-e89b-12d3-a456-426614174000";
+    for (const bool pending : {false, true})
+    {
+        bool parsedPending = !pending;
+        bool interactivePending = !pending;
+        DWORD exitCode = 0;
+        if (!Expect(launch_as::broker::ParseLaunchExitResponse(
+                        launch_as::broker::BuildLaunchExitResponse(requestId, 17, pending),
+                        requestId,
+                        exitCode,
+                        &parsedPending) &&
+                        exitCode == 17 && parsedPending == pending,
+                L"Console completion did not preserve the exit code and cleanup state.") ||
+            !Expect(launch_as::broker::ParseInteractiveCompletionResponse(
+                        launch_as::broker::BuildSuccessResponse(
+                            requestId, pending ? "completed_cleanup_pending" : "completed"),
+                        requestId,
+                        &interactivePending) &&
+                        interactivePending == pending,
+                L"Interactive completion did not preserve the cleanup state."))
+        {
+            return 1;
+        }
+    }
     const auto workspaceError = launch_as::broker::BuildErrorResponse(
         requestId, "workspace_acl", ERROR_INVALID_ACL, workspaceDetail);
     std::wstring reason;

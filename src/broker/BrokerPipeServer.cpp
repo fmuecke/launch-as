@@ -9,6 +9,7 @@
 
 #include <Windows.h>
 #include <array>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -276,6 +277,50 @@ DWORD FinishBrokerSession(SessionFinishedHandler sessionFinishedHandler,
     return ERROR_SUCCESS;
 }
 
+namespace
+{
+struct ConsoleExitResult
+{
+    explicit ConsoleExitResult(BrokerChildProcess& child)
+    {
+        if (!GetExitCodeProcess(child.process(), &hostExitCode))
+        {
+            queryError = GetLastError();
+            return;
+        }
+        hasTargetResult = child.ReadPseudoConsoleHostResult(targetExitCode, diagnostics);
+    }
+
+    std::string Response(std::wstring_view requestId, DWORD finishError)
+    {
+        const bool cleanupPending = finishError == ERROR_IO_PENDING;
+        if (hasTargetResult)
+        {
+            return BuildLaunchExitResponse(requestId, targetExitCode, cleanupPending, finishError);
+        }
+        if (finishError != ERROR_SUCCESS && !cleanupPending)
+        {
+            return BuildErrorResponse(requestId, "session_teardown_failed", finishError);
+        }
+        if (queryError != ERROR_SUCCESS)
+        {
+            return BuildErrorResponse(requestId, "exit_code_failed", queryError);
+        }
+        if (cleanupPending)
+        {
+            diagnostics += L"\nAppContainer filesystem cleanup continues in the broker.";
+        }
+        return BuildLaunchHostFailureResponse(requestId, hostExitCode, diagnostics);
+    }
+
+    DWORD queryError = ERROR_SUCCESS;
+    DWORD hostExitCode = 0;
+    DWORD targetExitCode = 0;
+    bool hasTargetResult = false;
+    std::wstring diagnostics;
+};
+} // namespace
+
 void ServeControlPipeRequest(HANDLE pipe, HANDLE stopEvent,
     ConfigurationRequestHandler configurationRequestHandler, void* configurationContext,
     LaunchRequestHandler launchRequestHandler, void* launchContext,
@@ -311,11 +356,18 @@ void ServeControlPipeRequest(HANDLE pipe, HANDLE stopEvent,
             {
                 response = BuildErrorResponse(request.requestId,
                     RequestOperationFailureReason(request.operation),
-                    configurationError);
+                    configurationError,
+                    accounts.empty() ? std::wstring_view {} : std::wstring_view(accounts.front()));
             }
             else if (request.operation == RequestOperation::List)
             {
                 response = BuildListResponse(request.requestId, accounts);
+                if (response.size() > MaximumMessageBytes)
+                {
+                    response = BuildErrorResponse(request.requestId,
+                        RequestOperationFailureReason(request.operation),
+                        ERROR_MORE_DATA);
+                }
             }
             else
             {
@@ -352,6 +404,7 @@ void ServeControlPipeRequest(HANDLE pipe, HANDLE stopEvent,
     }
     bool waitForControlClose = false;
     bool interactiveTreeExited = false;
+    std::optional<ConsoleExitResult> consoleExit;
     if (WriteResponse(pipe, stopEvent, response) && child)
     {
         if (request.operation == RequestOperation::InteractiveLaunch)
@@ -360,24 +413,7 @@ void ServeControlPipeRequest(HANDLE pipe, HANDLE stopEvent,
         }
         else if (WaitForBrokerChildExit(pipe, stopEvent, child.process()))
         {
-            DWORD exitCode = 0;
-            if (GetExitCodeProcess(child.process(), &exitCode))
-            {
-                DWORD childExitCode = 0;
-                std::wstring diagnostics;
-                const std::string exitResponse =
-                    child.ReadPseudoConsoleHostResult(childExitCode, diagnostics)
-                        ? BuildLaunchExitResponse(request.requestId, childExitCode)
-                        : BuildLaunchHostFailureResponse(request.requestId, exitCode, diagnostics);
-                waitForControlClose = WriteResponse(pipe, stopEvent, exitResponse);
-            }
-            else
-            {
-                const DWORD exitCodeError = GetLastError();
-                waitForControlClose = WriteResponse(pipe,
-                    stopEvent,
-                    BuildErrorResponse(request.requestId, "exit_code_failed", exitCodeError));
-            }
+            consoleExit.emplace(child);
         }
     }
     if (!child.TerminateAndWaitForExit())
@@ -394,12 +430,21 @@ void ServeControlPipeRequest(HANDLE pipe, HANDLE stopEvent,
     }
     const DWORD finishError = FinishBrokerSession(
         sessionFinishedHandler, sessionFinishedContext, request, session, sessionStarted, true);
-    if (interactiveTreeExited && (request.shareLogonSid || request.appContainer.enabled))
+    const bool cleanupPending = finishError == ERROR_IO_PENDING;
+    const bool finished = finishError == ERROR_SUCCESS || cleanupPending;
+    // Console callers can change workspace access as soon as the session is released.
+    if (consoleExit)
+    {
+        waitForControlClose =
+            WriteResponse(pipe, stopEvent, consoleExit->Response(request.requestId, finishError));
+    }
+    else if (interactiveTreeExited && (request.shareLogonSid || request.appContainer.enabled))
     {
         waitForControlClose = WriteResponse(pipe,
             stopEvent,
-            finishError == ERROR_SUCCESS
-                ? BuildSuccessResponse(request.requestId, "completed")
+            finished
+                ? BuildSuccessResponse(
+                      request.requestId, cleanupPending ? "completed_cleanup_pending" : "completed")
                 : BuildErrorResponse(request.requestId, "session_teardown_failed", finishError));
     }
     if (waitForControlClose)

@@ -20,10 +20,11 @@ param(
     [ValidateNotNullOrEmpty()]
     [string] $ReportRoot,
 
-    # Runs only the interactive AppContainer case. AppContainer launches persistently grant the
-    # account's profile, so callers run this after the other scope tests.
+    # Runs only the interactive AppContainer case.
     [Parameter()]
-    [switch] $AppContainer
+    [switch] $AppContainer,
+
+    [string] $AppContainerWorkspace
 )
 
 Set-StrictMode -Version Latest
@@ -80,7 +81,7 @@ $callerEvent.SetAccessControl($callerEventAcl)
 function Invoke-InteractiveTarget(
     [string] $Name, [string[]] $LauncherOptions, [bool] $Container, [bool] $SharedLogonSid = $false,
     [string[]] $ConflictingOptions = @()) {
-    $workspace = $reportDirectory
+    $workspace = if ($Container) { $AppContainerWorkspace } else { $reportDirectory }
     if ($LauncherOptions -contains '--low-integrity') {
         # Labelling the workspace Low needs full control, unlike the shared report directory.
         $workspace = Join-Path $reportDirectory "$Name-workspace"
@@ -99,7 +100,7 @@ function Invoke-InteractiveTarget(
     $callerAccessArgument = if ($callerAccess) { 'allow-caller-access' } else { 'deny-caller-access' }
     @(
         '@echo off'
-        ('"{0}" --mode interactive {1} --user "{2}" --working-directory "{3}" -- "{4}" "{5}" "{6}" 30000 "{7}" {8} {9}' -f `
+        ('"{0}" --mode interactive {1} --user "{2}" --workspace "{3}" -- "{4}" "{5}" "{6}" 30000 "{7}" {8} {9}' -f `
                 $launcher.Path, ($LauncherOptions -join ' '), $Account, $workspace, $probe.Path,
             $reportPath, $windowTitle, $callerEventName, $callerAccessArgument, $callerProcess.Id)
         'set "launcherExitCode=%ERRORLEVEL%"'
@@ -189,7 +190,7 @@ function Invoke-InteractiveTarget(
         $conflictPath = Join-Path $reportDirectory "$Name-conflict.stderr.txt"
         $conflict = Start-Process -FilePath $launcher.Path -NoNewWindow -PassThru `
             -RedirectStandardError $conflictPath -ArgumentList (@('--mode', 'interactive') +
-                $ConflictingOptions + @('--user', $Account, '--working-directory',
+                $ConflictingOptions + @('--user', $Account, '--workspace',
                     ('"{0}"' -f $reportDirectory), '--', "$env:SystemRoot\System32\whoami.exe"))
         if (-not $conflict.WaitForExit(10000)) {
             Stop-Process -Id $conflict.Id -Force -ErrorAction SilentlyContinue
@@ -217,8 +218,14 @@ function Invoke-InteractiveTarget(
     }
     if ($Container) {
         $stdout = Get-Content -LiteralPath $stdoutPath -Raw
-        if ($stdout -notmatch '(?m)^AppContainer SID: S-1-15-2-(?:\d+-)*\d+\s*$') {
+        if ($stdout -notmatch '(?m)^AppContainer SID: (S-1-15-2-(?:\d+-)*\d+)\s*$') {
             throw 'The launcher did not report the interactive AppContainer SID.'
+        }
+        $containerSid = $Matches[1]
+        foreach ($path in @($workspace, $reportPath)) {
+            if ((Get-Acl -LiteralPath $path).Sddl.Contains($containerSid)) {
+                throw "Interactive workspace path still grants ${containerSid}: $path"
+            }
         }
     }
 }
@@ -235,7 +242,12 @@ try {
         throw 'The controlled caller process did not start.'
     }
     if ($AppContainer) {
+        $profilesParent = Split-Path -Parent $env:PUBLIC
+        $profilesParentAcl = (Get-Acl -LiteralPath $profilesParent).Sddl
         Invoke-InteractiveTarget -Name 'appcontainer' -LauncherOptions @('--appcontainer-experimental') -Container $true
+        if ((Get-Acl -LiteralPath $profilesParent).Sddl -ne $profilesParentAcl) {
+            throw 'The interactive job left a profile-parent traversal grant.'
+        }
         Write-Host 'Installed interactive AppContainer launch passed: AppContainer token, shared caller logon SID, and denied caller event.'
         return
     }

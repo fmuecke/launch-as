@@ -191,13 +191,6 @@ try {
     if ($LASTEXITCODE -ne 0) {
         throw "Granting the Sandbox target access to $workDirectory failed."
     }
-    $workspaceParent = Join-Path $workDirectory 'read-scope-workspaces'
-    $null = New-Item -ItemType Directory -Path $workspaceParent
-    & icacls.exe $workspaceParent /grant "*$($callerUser.SID):(OI)(CI)F" | Out-Null
-    if ($LASTEXITCODE -ne 0) {
-        throw "Granting the Sandbox caller access to $workspaceParent failed."
-    }
-
     # Interactive AppContainer targets run the probe from here, as installed apps under
     # Program Files are readable by all application packages.
     & icacls.exe $workDirectory /grant '*S-1-15-2-1:(OI)(CI)RX' | Out-Null

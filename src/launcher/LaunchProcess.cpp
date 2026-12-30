@@ -23,11 +23,27 @@ namespace launch_as
 {
 namespace
 {
-bool PrintWorkspaceRejection(DWORD error, std::wstring_view workspace, const Options& options)
+bool PrintWorkspaceRejection(
+    DWORD error, std::wstring_view workspace, const Options& options, std::wstring_view detail)
 {
+    if (!detail.empty())
+    {
+        if (error == ERROR_INVALID_ACL)
+        {
+            std::wcerr << L"Error: Workspace has unsafe access rights.\n";
+        }
+        std::wcerr << detail << L"\n";
+        if (error == ERROR_ACCESS_DENIED)
+        {
+            std::wcerr << L"Update the workspace ACL or run 'launch-as-admin workspace provision' "
+                          L"from an elevated terminal.\n";
+        }
+        return true;
+    }
     if (error == ERROR_INVALID_ACL)
     {
-        // The control client prints the broker's ACL diagnostic.
+        std::wcerr << L"Could not validate the ACL for workspace '" << workspace << L"': "
+                   << FormatWindowsError(error) << L"\n";
         return true;
     }
     if (!options.restrictAccess && !options.appContainer.enabled)
@@ -43,10 +59,10 @@ bool PrintWorkspaceRejection(DWORD error, std::wstring_view workspace, const Opt
     return false;
 }
 
-void ReportInteractiveLaunchError(
-    DWORD launchError, std::wstring_view workspace, const Options& options)
+void ReportInteractiveLaunchError(DWORD launchError, std::wstring_view workspace,
+    const Options& options, std::wstring_view detail)
 {
-    if (PrintWorkspaceRejection(launchError, workspace, options))
+    if (PrintWorkspaceRejection(launchError, workspace, options, detail))
     {
         return;
     }
@@ -96,6 +112,7 @@ ExitCode RunBrokerSharedLogonSid(const AccountIdentity& account, const Options& 
     BrokerControlConnection connection;
     DWORD processId = 0;
     std::wstring appContainerSid;
+    std::wstring workspaceError;
     const DWORD launchError = LaunchBrokerInteractive(account.username,
         arguments,
         workspace.native(),
@@ -109,10 +126,11 @@ ExitCode RunBrokerSharedLogonSid(const AccountIdentity& account, const Options& 
         options.appContainer,
         options.shareLogonSid,
         &appContainerSid,
-        options.allowCallerAccess);
+        options.allowCallerAccess,
+        &workspaceError);
     if (launchError != ERROR_SUCCESS)
     {
-        ReportInteractiveLaunchError(launchError, workspace.native(), options);
+        ReportInteractiveLaunchError(launchError, workspace.native(), options, workspaceError);
         return ExitFailure;
     }
     const auto* sessionKind = options.appContainer.enabled ? L"Interactive AppContainer"
@@ -225,6 +243,11 @@ bool ValidateRunPaths(const Options& options)
                    << options.executablePath.c_str() << L"\n";
         return false;
     }
+    if (options.workspace.empty() && (options.restrictAccess || options.appContainer.enabled))
+    {
+        std::wcerr << L"Specify --workspace for restricted and AppContainer launches.\n";
+        return false;
+    }
     if (!options.workspace.empty())
     {
         error.clear();
@@ -269,6 +292,7 @@ ExitCode RunBrokerConsole(const AccountIdentity& account, const Options& options
 
     BrokerControlConnection connection;
     DWORD processId = 0;
+    std::wstring workspaceError;
     const DWORD launchError = LaunchBrokerConsole(account.username,
         arguments,
         workspace.native(),
@@ -280,10 +304,11 @@ ExitCode RunBrokerConsole(const AccountIdentity& account, const Options& options
         options.lowIntegrity,
         options.log,
         options.appContainer,
-        options.allowContainerCreation);
+        options.allowContainerCreation,
+        &workspaceError);
     if (launchError != ERROR_SUCCESS)
     {
-        if (PrintWorkspaceRejection(launchError, workspace.native(), options))
+        if (PrintWorkspaceRejection(launchError, workspace.native(), options, workspaceError))
         {
             return ExitFailure;
         }
@@ -409,6 +434,7 @@ ExitCode RunBrokerInteractive(const AccountIdentity& account, const Options& opt
     BrokerControlConnection connection;
     DWORD processId = 0;
     DWORD launchError = ERROR_IO_PENDING;
+    std::wstring workspaceError;
     std::thread launchWorker(
         [&]
         {
@@ -421,7 +447,12 @@ ExitCode RunBrokerInteractive(const AccountIdentity& account, const Options& opt
                 processId,
                 options.restrictAccess,
                 options.lowIntegrity,
-                options.log);
+                options.log,
+                {},
+                false,
+                nullptr,
+                false,
+                &workspaceError);
             SetEvent(launchCompleted.get());
         });
     const DWORD coordinatorError = CoordinateInteractiveDesktopLease(
@@ -436,7 +467,7 @@ ExitCode RunBrokerInteractive(const AccountIdentity& account, const Options& opt
 
     if (launchError != ERROR_SUCCESS)
     {
-        ReportInteractiveLaunchError(launchError, workspace.native(), options);
+        ReportInteractiveLaunchError(launchError, workspace.native(), options, workspaceError);
         return ExitFailure;
     }
     if (coordinatorError != ERROR_SUCCESS)

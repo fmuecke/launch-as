@@ -35,7 +35,8 @@ DWORD SetObjectSecurity(
     const NTSTATUS status = setSecurity(object, information, descriptor);
     return status < 0 ? statusToError(status) : ERROR_SUCCESS;
 }
-DWORD OpenPinnedRelative(HANDLE parent, std::wstring_view name, DWORD access, UniqueHandle& object)
+DWORD OpenPinnedRelative(HANDLE parent, std::wstring_view name, DWORD access, UniqueHandle& object,
+    bool overlapped = false)
 {
     const auto ntdll = GetModuleHandleW(L"ntdll.dll");
     if (ntdll == nullptr)
@@ -73,7 +74,8 @@ DWORD OpenPinnedRelative(HANDLE parent, std::wstring_view name, DWORD access, Un
         0,
         FILE_SHARE_READ | FILE_SHARE_WRITE,
         FILE_OPEN,
-        FILE_OPEN_REPARSE_POINT | FILE_OPEN_FOR_BACKUP_INTENT | FILE_SYNCHRONOUS_IO_NONALERT,
+        FILE_OPEN_REPARSE_POINT | FILE_OPEN_FOR_BACKUP_INTENT |
+            (overlapped ? 0 : FILE_SYNCHRONOUS_IO_NONALERT),
         nullptr,
         0);
     if (status < 0)
@@ -162,10 +164,10 @@ DWORD OpenRelativeFile(HANDLE parent, std::wstring_view name, DWORD access, Uniq
     return OpenPinnedRelative(parent, name, access, object);
 }
 
-DWORD ReopenPinnedFile(HANDLE object, DWORD access, UniqueHandle& reopened)
+DWORD ReopenPinnedFile(HANDLE object, DWORD access, UniqueHandle& reopened, bool overlapped)
 {
     // An empty native name reopens RootDirectory itself without resolving its ancestors.
-    return OpenPinnedRelative(object, L"", access, reopened);
+    return OpenPinnedRelative(object, L"", access, reopened, overlapped);
 }
 
 DWORD SetObjectDacl(HANDLE object, PACL dacl, SECURITY_DESCRIPTOR_CONTROL control)

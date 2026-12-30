@@ -2,7 +2,10 @@
 
 ## [Unreleased]
 
-- Added: `--workspace` sets the child's initial current directory. `--working-directory` remains an alias.
+- **Breaking change.** Replace `--working-directory` with `--workspace` to set the child's initial
+  current directory.
+- Added: `launch-as-admin workspace provision|revoke` manages account grants on a specified
+  directory. Restricted and AppContainer launches require an explicit workspace and check its ACLs.
 - Security: `--restrict-access` rejects workspace paths the managed account can replace by
   renaming or deleting directories, and reports the unsafe permissions.
 - Added: `--share-logon-sid` opts interactive launches into the caller's logon SID for native theming and best-effort orange borders; console mode rejects it. It needs no desktop/directory lease.
@@ -15,7 +18,13 @@
 - Added: `--mode interactive --appcontainer-experimental` runs the GUI target in an AppContainer that carries the caller's logon SID, so its windows are themed. The launcher colours the borders of the account's windows orange. This mode takes no desktop lease and rejects `--restrict-access`, `--low-integrity` and `--allow-container-creation`. The interactive broker request accepts the `appContainer` and `capabilities` fields.
 - Security: In this mode the child token holds the caller's logon SID, logged on through a broker-owned trusted LSA connection under a thread-scoped TCB privilege. The broker terminates a child that is not an AppContainer in the caller's session. The AppContainer check denied the caller's processes and session objects in testing, and UIPI blocked messages to caller windows. Objects that grant both the caller's logon SID and all application packages remain reachable. The clipboard and low-level keyboard hooks remain exposed. The container name is registered for SYSTEM only around process creation.
 - Tests: Added option and protocol coverage, an interactive AppContainer acceptance case that runs after the other scope tests, and AppContainer read access to the acceptance work directory. The target probe also reports theming and AppContainer state.
-- Limitation: after an AppContainer launch, a later `--low-integrity` console launch of the same account fails its write-scope checks. The baseline reproduces this when its console AppContainer acceptance runs first.
+- Fixed AppContainer profile navigation in console and interactive launches. The broker leases
+  traversal on the profile's parent, typically `C:\Users`, and inheritable Modify access on
+  the profile and workspace. Grants respect inherited denies and are released after the last
+  job sharing them exits. Abrupt broker termination or moving files outside the leased trees
+  can leave grants behind.
+- Fixed lease propagation to existing caller-owned workspace contents. The SYSTEM broker
+  updates checked objects by handle and skips protected ACLs, reparse points, and multiply linked files.
 - Added: `--allow-container-creation` for console and interactive launches. It lets the child start AppContainer-based sandboxes, such as wxc-exec process containers, including targets that load `user32`, such as PowerShell.
   - Console: the console host grants `S-1-15-2-2` (all restricted application packages) access to the launch's hidden session-0 window station and desktop. Without it, container processes fail with `STATUS_DLL_INIT_FAILED (0xC0000142)`. The broker request carries a new console-only `allowContainerCreation` field.
   - Interactive: the lease also grants `READ_CONTROL` on the caller session's `BaseNamedObjects` directory and query, traverse, create object and create subdirectory on `AppContainerNamedObjects`. Without these grants, creating the container fails with `ERROR_ACCESS_DENIED`.

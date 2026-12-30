@@ -8,6 +8,7 @@
 #include "InteractiveDesktopLeaseClient.h"
 
 #include <string>
+#include <vector>
 
 namespace launch_as::broker
 {
@@ -26,6 +27,7 @@ struct BrokerSession final
 
     BrokerChildProcess child;
     InteractiveDesktopLeaseConnection desktopLease;
+    std::vector<BYTE> accountSid;
     std::wstring workspaceAclError;
     std::wstring appContainerSid;
 };

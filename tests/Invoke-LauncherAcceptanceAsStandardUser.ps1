@@ -127,6 +127,13 @@ namespace LaunchAs
 
     $acceptancePath = Join-Path $PSScriptRoot 'Invoke-LauncherAcceptanceTest.ps1'
     $launcherPath = Join-Path $PSScriptRoot 'launch-as.exe'
+    $adminPath = Join-Path $PSScriptRoot 'launch-as-admin.exe'
+    try {
+        $ErrorActionPreference = 'Continue'
+        $null = & $adminPath workspace revoke $TargetUser (Join-Path $PSScriptRoot 'workspace-acceptance\work') 2>&1
+    }
+    finally { $ErrorActionPreference = 'Stop' }
+    if ($LASTEXITCODE -ne 740) { throw 'A non-elevated caller could attempt to revoke a workspace.' }
     & $acceptancePath `
         -TargetUser $TargetUser `
         -LauncherPath $launcherPath `
@@ -140,16 +147,17 @@ namespace LaunchAs
     & (Join-Path $PSScriptRoot 'Invoke-BrokerReadScopeAcceptanceTest.ps1') `
         -Account $TargetUser -LauncherPath $launcherPath `
         -ReportRoot (Split-Path -Parent $ResultPath) `
-        -WorkspaceParent (Join-Path $PSScriptRoot 'read-scope-workspaces')
+        -WorkspaceParent (Join-Path $PSScriptRoot 'workspace-acceptance')
 
     & (Join-Path $PSScriptRoot 'Invoke-AppContainerAcceptanceTest.ps1') `
         -Account $TargetUser -LauncherPath $launcherPath `
-        -ReportRoot (Split-Path -Parent $ResultPath)
+        -WorkspaceParent (Join-Path $PSScriptRoot 'workspace-acceptance')
 
     & (Join-Path $PSScriptRoot 'Invoke-BrokerInteractiveAcceptanceTest.ps1') `
         -Account $TargetUser -LauncherPath $launcherPath `
         -ProbePath (Join-Path $PSScriptRoot 'LauncherInteractiveTargetProbe.exe') `
-        -ReportRoot (Split-Path -Parent $ResultPath) -AppContainer
+        -ReportRoot (Split-Path -Parent $ResultPath) -AppContainer `
+        -AppContainerWorkspace (Join-Path $PSScriptRoot 'workspace-acceptance\work')
 
     $result = @(
         'PASS'

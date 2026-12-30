@@ -7,16 +7,19 @@ param(
     [Parameter(Mandatory)][string] $Account,
     [Parameter(Mandatory)][string] $LauncherPath,
     [Parameter(Mandatory)][string] $ReportRoot,
-    [string] $WorkspaceParent = $ReportRoot
+    [Parameter(Mandatory)][string] $WorkspaceParent
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
-$scopeRoot = Join-Path $WorkspaceParent ('read-scope-' + [guid]::NewGuid().ToString('N'))
+$scopeRoot = $WorkspaceParent
+$workspace = Join-Path $scopeRoot 'work'
 $outside = Join-Path $scopeRoot 'outside'
-$works = @((Join-Path $scopeRoot 'work-one'), (Join-Path $scopeRoot 'work-two'))
+$works = @((Join-Path $workspace 'work-one'), (Join-Path $workspace 'work-two'))
 $workspaceAlias = Join-Path $scopeRoot 'workspace-junction'
-$consoleWorks = @((Join-Path $scopeRoot 'console-medium'), (Join-Path $scopeRoot 'console-low'))
+$consoleWorks = @((Join-Path $workspace 'console-medium'), (Join-Path $workspace 'console-low'))
+$newBase = Join-Path $scopeRoot 'created-during-session'
+$failedBase = Join-Path $scopeRoot 'created-before-failed-launch'
 $probeSource = Join-Path (Split-Path -Parent $LauncherPath) 'LauncherBrokerWriteScopeProbe.exe'
 $interactiveProbeSource = Join-Path (Split-Path -Parent $LauncherPath) 'LauncherBrokerReadScopeInteractiveProbe.exe'
 $sid = [Security.Principal.NTAccount]::new($Account).Translate([Security.Principal.SecurityIdentifier])
@@ -47,7 +50,7 @@ function Invoke-FailedReadScopeLaunch {
     try {
         $ErrorActionPreference = 'Continue'
         $output = & $LauncherPath --user $Account --mode interactive @flags `
-            --workspace $works[0] -- $InvalidImage 2>&1
+            --workspace $workspace -- $InvalidImage 2>&1
     }
     finally { $ErrorActionPreference = 'Stop' }
     if ($LASTEXITCODE -eq 0) { throw 'An invalid executable unexpectedly launched.' }
@@ -139,13 +142,17 @@ function Assert-JunctionWorkspaceRejected {
 }
 
 try {
-    $null = New-Item -ItemType Directory -Path $outside
+    $null = New-Item -ItemType Directory -Path $outside -Force
     Set-Content -LiteralPath (Join-Path $outside 'outside.txt') -Value 'outside'
+    # A protected workspace root must already allow Low-integrity children.
+    & icacls.exe $workspace /setintegritylevel '(OI)(CI)L' /Q
+    if ($LASTEXITCODE -ne 0) { throw 'Could not label the workspace Low.' }
     foreach ($work in ($works + $consoleWorks)) {
-        $null = New-Item -ItemType Directory -Path $work
-        if ($work -in @($works[1], $consoleWorks[1])) {
-            & icacls.exe $work /setintegritylevel '(OI)(CI)L' /Q
-            if ($LASTEXITCODE -ne 0) { throw 'Could not label the protected workspace Low.' }
+        $null = New-Item -ItemType Directory -Path $work -Force
+        if ($work -in @($works[0], $consoleWorks[0])) {
+            # Keep the Medium probe images Medium even though their workspace root is Low.
+            & icacls.exe $work /setintegritylevel '(OI)(CI)M' /Q
+            if ($LASTEXITCODE -ne 0) { throw 'Could not label the Medium probe directory.' }
         }
         & icacls.exe $work /grant "${Account}:(RX,WD,AD,WEA,WA)" /grant "${Account}:(OI)(CI)(IO)M" /Q
         if ($LASTEXITCODE -ne 0) { throw 'Could not grant protected workspace access.' }
@@ -161,9 +168,9 @@ try {
 
     & icacls.exe $scopeRoot /grant "${Account}:(RX,DC)" /Q
     if ($LASTEXITCODE -ne 0) { throw 'Could not grant parent delete-child access.' }
-    $originalWork = (Get-Acl -LiteralPath $works[0]).Sddl
-    Assert-WorkspaceRejected $works[0] 'console' 'FILE_DELETE_CHILD' $scopeRoot
-    if ((Get-Acl -LiteralPath $works[0]).Sddl -ne $originalWork -or (Has-ReadScopeDeny)) {
+    $originalWork = (Get-Acl -LiteralPath $workspace).Sddl
+    Assert-WorkspaceRejected $workspace 'console' 'FILE_DELETE_CHILD' $scopeRoot
+    if ((Get-Acl -LiteralPath $workspace).Sddl -ne $originalWork -or (Has-ReadScopeDeny)) {
         throw 'Workspace rejection changed the filesystem read scope.'
     }
     & icacls.exe $scopeRoot /grant:r "${Account}:(RX)" /Q
@@ -186,7 +193,7 @@ try {
         if ($low) { $flags += '--low-integrity' }
         $integrity = if ($low) { 'low' } else { 'medium' }
         $probe = Join-Path $work 'LauncherBrokerWriteScopeProbe.exe'
-        $output = & $LauncherPath --user $Account --log @flags --workspace $work -- `
+        $output = & $LauncherPath --user $Account --log @flags --workspace $workspace -- `
             $probe $work $outside $integrity 'access' 2>&1
         $code = $LASTEXITCODE
         $output | Write-Host
@@ -203,7 +210,7 @@ try {
                 ProviderName = 'launch-as-broker'; Id = 7
             } -MaxEvents 2000)
         $logged = @($events | Where-Object {
-                @($_.Properties | ForEach-Object Value) -contains "path=$work"
+                @($_.Properties | ForEach-Object Value) -contains "path=$workspace"
             } | Select-Object -First 1)
         if ($logged.Count -eq 0) { throw 'The --log launch did not record its working directory.' }
         $requestField = @($logged[0].Properties | ForEach-Object Value |
@@ -225,7 +232,7 @@ try {
         $exclusion = @($diagnostics | Where-Object {
                 $fields = @($_.Properties | ForEach-Object Value)
                 $fields -contains 'action=read.excluded_from_deny' -and
-                @($fields | Where-Object { $_ -like ('path=*\' + (Split-Path -Leaf $work)) }).Count -gt 0
+                @($fields | Where-Object { $_ -like ('path=*\' + (Split-Path -Leaf $workspace)) }).Count -gt 0
             })
         if ($deny.Count -eq 0 -or $exclusion.Count -eq 0) {
             throw 'The --log launch did not identify the denied and excluded fixture folders.'
@@ -247,7 +254,7 @@ try {
         Remove-Item -LiteralPath $marker -Force
         $probe = Join-Path $work 'LauncherBrokerReadScopeInteractiveProbe.exe'
         $beforeGui = Get-Content -LiteralPath $logPath -Raw -Encoding UTF8
-        $output = & $LauncherPath --user $Account --mode interactive --log @flags --workspace $work -- `
+        $output = & $LauncherPath --user $Account --mode interactive --log @flags --workspace $workspace -- `
             $probe $work $outside $integrity 'access' 'descendant' 2>&1
         $output | Write-Host
         if ($LASTEXITCODE -ne 0) { throw "Read-restricted GUI launch failed: $integrity." }
@@ -266,14 +273,14 @@ try {
 
     $loggedText = Get-Content -LiteralPath $logPath -Raw -Encoding UTF8
 
-    # Two live sessions share a scope; the second launch adds its working directory.
+    # Two live sessions share the scope and use separate probe report directories.
     foreach ($work in $works) {
         $probe = Join-Path $work 'LauncherBrokerReadScopeInteractiveProbe.exe'
         $integrity = if ($clients.Count -eq 0) { 'medium' } else { 'low' }
         $flags = @('--restrict-access')
         if ($integrity -eq 'low') { $flags += '--low-integrity' }
         $arguments = @('--user', $Account, '--mode', 'interactive') + $flags + @(
-            '--workspace', $work, '--', $probe, $work, $outside, $integrity, 'access', 'hold')
+            '--workspace', $workspace, '--', $probe, $work, $outside, $integrity, 'access', 'hold')
         $client = Start-Process -FilePath $LauncherPath -ArgumentList (
             $arguments | ForEach-Object { '"{0}"' -f $_ }) -NoNewWindow -PassThru `
             -RedirectStandardOutput (Join-Path $work 'client.stdout.log') `
@@ -294,9 +301,17 @@ try {
         } 'interactive read-scope readiness'
         if ($clients.Count -eq 1) {
             $outsideWithDeny = (Get-Acl -LiteralPath $outside).Sddl
-            Assert-WorkspaceRejected $outside 'interactive' 'DELETE' $outside
+            & icacls.exe $scopeRoot /grant "${Account}:(RX,DC)" /Q
+            if ($LASTEXITCODE -ne 0) { throw 'Could not change the live workspace parent ACL.' }
+            try {
+                Assert-WorkspaceRejected $workspace 'interactive' 'FILE_DELETE_CHILD' $scopeRoot
+            }
+            finally {
+                & icacls.exe $scopeRoot /grant:r "${Account}:(RX)" /Q
+                if ($LASTEXITCODE -ne 0) { throw 'Could not restore the live workspace parent ACL.' }
+            }
             if ($client.HasExited -or (Get-Acl -LiteralPath $outside).Sddl -ne $outsideWithDeny) {
-                throw 'Rejecting a deletable workspace changed the live read scope.'
+                throw 'Rejecting unsafe parent rights changed the live read scope.'
             }
             try {
                 $ErrorActionPreference = 'Continue'
@@ -306,7 +321,6 @@ try {
             finally { $ErrorActionPreference = 'Stop' }
             if ($LASTEXITCODE -eq 0) { throw 'An unrestricted launch joined a read-restricted account scope.' }
             $output | Write-Host
-            $newBase = Join-Path $scopeRoot 'created-during-session'
             $null = New-Item -ItemType Directory -Path $newBase
             if (Has-ReadScopeDeny $newBase) {
                 throw 'A folder created between launches unexpectedly inherited a scope deny.'
@@ -334,7 +348,6 @@ try {
     $image[64] = 0x50; $image[65] = 0x45
     $image[68] = 0x64; $image[69] = 0x86
     [IO.File]::WriteAllBytes($invalid, $image)
-    $failedBase = Join-Path $scopeRoot 'created-before-failed-launch'
     $null = New-Item -ItemType Directory -Path $failedBase
     if (Has-ReadScopeDeny $failedBase) { throw 'The new failure fixture inherited a scope deny.' }
     Invoke-FailedReadScopeLaunch $invalid
@@ -382,7 +395,7 @@ try {
         $flags = @('--restrict-access', '--log')
         if ($integrity -eq 'low') { $flags += '--low-integrity' }
         $arguments = @('--user', $Account, '--mode', 'interactive') + $flags + @(
-            '--workspace', $work, '--', $probe, $work, $outside, $integrity, 'access', 'hold')
+            '--workspace', $workspace, '--', $probe, $work, $outside, $integrity, 'access', 'hold')
         $client = Start-Process -FilePath $LauncherPath -ArgumentList (
             $arguments | ForEach-Object { '"{0}"' -f $_ }) -NoNewWindow -PassThru `
             -RedirectStandardOutput (Join-Path $work 'client.stdout.log') `
@@ -393,15 +406,17 @@ try {
             if ($client.HasExited) { throw 'The overlapping logged session exited before readiness.' }
             Test-Path -LiteralPath (Join-Path $work 'ready.txt')
         } 'overlapping logged-session readiness'
+        if ($clients.Count -eq 1) {
+            $firstEvent = Get-WinEvent -FilterHashtable @{ LogName = 'Application';
+                ProviderName = 'launch-as-broker'; Id = 7
+            } -MaxEvents 2000 | Where-Object {
+                $fields = @($_.Properties | ForEach-Object Value)
+                $fields -contains 'action=launch.begin' -and $fields -contains "path=$workspace"
+            } | Select-Object -First 1
+            $firstRequest = @($firstEvent.Properties | ForEach-Object Value |
+                Where-Object { $_ -like 'requestId=*' })[0]
+        }
     }
-    $firstEvent = Get-WinEvent -FilterHashtable @{ LogName = 'Application';
-        ProviderName = 'launch-as-broker'; Id = 7
-    } -MaxEvents 2000 | Where-Object {
-        $fields = @($_.Properties | ForEach-Object Value)
-        $fields -contains 'action=launch.begin' -and $fields -contains "path=$($works[0])"
-    } | Select-Object -First 1
-    $firstRequest = @($firstEvent.Properties | ForEach-Object Value |
-        Where-Object { $_ -like 'requestId=*' })[0]
     Set-Content -LiteralPath (Join-Path $works[1] 'release.txt') -Value 'release'
     if (-not $clients[1].WaitForExit(30000) -or $clients[1].ExitCode -ne 0) {
         throw 'The second logged session did not close successfully.'
@@ -455,7 +470,11 @@ finally {
     }
     if (Test-Path -LiteralPath $workspaceAlias) { [IO.Directory]::Delete($workspaceAlias) }
     $resolvedRoot = [IO.Path]::GetFullPath($WorkspaceParent) + [IO.Path]::DirectorySeparatorChar
-    if (-not [IO.Path]::GetFullPath($scopeRoot).StartsWith($resolvedRoot,
-            [StringComparison]::OrdinalIgnoreCase)) { throw 'Invalid read-scope fixture cleanup path.' }
-    Remove-Item -LiteralPath $scopeRoot -Recurse -Force
+    foreach ($directory in ($works + $consoleWorks + @($outside, $newBase, $failedBase))) {
+        if (-not [IO.Path]::GetFullPath($directory).StartsWith($resolvedRoot,
+                [StringComparison]::OrdinalIgnoreCase)) { throw 'Invalid read-scope fixture cleanup path.' }
+        if (Test-Path -LiteralPath $directory) {
+            Remove-Item -LiteralPath $directory -Recurse -Force
+        }
+    }
 }

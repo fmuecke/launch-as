@@ -62,7 +62,7 @@ $reportPath = Join-Path $reportDirectory 'probe.txt'
 
 try {
     Write-Host "Launching the identity probe as managed account $Account. It must report a different logon SID and not access this interactive process or enumerate its window."
-    $output = & $launcher.Path --user $Account --working-directory $workingDirectory -- `
+    $output = & $launcher.Path --user $Account --workspace $workingDirectory -- `
         $probe.Path --window $windowHandle --process $PID --exit-code $ExpectedExitCode `
         --interactive-logon-sid $interactiveLogonSid --output $reportPath 2>&1
     $exitCode = $LASTEXITCODE

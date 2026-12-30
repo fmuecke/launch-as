@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstring>
 #include <filesystem>
 #include <sddl.h>
 #include <string>
@@ -547,9 +548,31 @@ void SetBrokerJobQueryFailureForTesting(bool fail) noexcept { failBrokerJobQuery
     return resumeError;
 }
 
-DWORD LaunchQuickBrokerChildForTesting(BrokerChildProcess& child)
+DWORD LaunchQuickBrokerChildForTesting(BrokerChildProcess& child, const DWORD* exitCode)
 {
-    return LaunchBrokerChildForTesting(L"exit 0", child);
+    const DWORD launchError = LaunchBrokerChildForTesting(L"exit 0", child);
+    if (launchError != ERROR_SUCCESS || exitCode == nullptr)
+    {
+        return launchError;
+    }
+    UniqueHandle reportWrite, diagnosticsWrite;
+    DWORD error =
+        CreateBrokerReportPipe(child.exitReport_, reportWrite, sizeof(PseudoConsoleHostExitReport));
+    if (error == ERROR_SUCCESS)
+    {
+        error = CreateBrokerReportPipe(child.diagnostics_, diagnosticsWrite, 512);
+    }
+    if (error != ERROR_SUCCESS)
+    {
+        return error;
+    }
+    const PseudoConsoleHostExitReport report {.childExitCode = *exitCode};
+    DWORD written = 0;
+    if (!WriteFile(reportWrite.get(), &report, sizeof(report), &written, nullptr))
+    {
+        return GetLastError();
+    }
+    return written == sizeof(report) ? ERROR_SUCCESS : ERROR_WRITE_FAULT;
 }
 
 DWORD LaunchDelayedBrokerChildForTesting(BrokerChildProcess& child)
@@ -754,9 +777,19 @@ void BrokerChildProcess::Reset() noexcept
     process_.reset();
 }
 
+DWORD BrokerChildProcess::ReleaseAppContainerFilesystem() noexcept
+{
+    return appContainerFilesystem_.Release();
+}
+
 DWORD CreateBrokerJob(BrokerChildProcess& child)
 {
     child.Reset();
+    const DWORD releaseError = child.ReleaseAppContainerFilesystem();
+    if (releaseError != ERROR_SUCCESS)
+    {
+        return releaseError;
+    }
     UniqueHandle job(CreateJobObjectW(nullptr, nullptr));
     if (!job)
     {
@@ -776,7 +809,8 @@ DWORD CreateBrokerJob(BrokerChildProcess& child)
 }
 
 DWORD ResolveBrokerWorkingDirectory(std::wstring_view workingDirectory,
-    std::wstring& resolvedDirectory, std::vector<UniqueHandle>* checkedPath)
+    std::wstring& resolvedDirectory, std::vector<UniqueHandle>* checkedPath,
+    HANDLE authorizedWorkspace)
 {
     resolvedDirectory.clear();
     if (workingDirectory.empty())
@@ -797,13 +831,29 @@ DWORD ResolveBrokerWorkingDirectory(std::wstring_view workingDirectory,
     std::filesystem::path canonicalDirectory;
     std::vector<UniqueHandle> components;
     std::error_code directoryError;
-    if (checkedPath != nullptr)
+    if (checkedPath != nullptr || authorizedWorkspace != nullptr)
     {
         const DWORD error = OpenPlainDirectoryPath(
             workingDirectory, FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES, components);
         if (error != ERROR_SUCCESS)
         {
             return error;
+        }
+        if (authorizedWorkspace != nullptr)
+        {
+            FILE_ID_INFO authorized {}, resolved {};
+            if (!GetFileInformationByHandleEx(
+                    authorizedWorkspace, FileIdInfo, &authorized, sizeof(authorized)) ||
+                !GetFileInformationByHandleEx(
+                    components.back().get(), FileIdInfo, &resolved, sizeof(resolved)))
+            {
+                return GetLastError();
+            }
+            if (authorized.VolumeSerialNumber != resolved.VolumeSerialNumber ||
+                std::memcmp(&authorized.FileId, &resolved.FileId, sizeof(authorized.FileId)) != 0)
+            {
+                return ERROR_BAD_PATHNAME;
+            }
         }
         std::wstring name(32'768, L'\0');
         const DWORD length = GetFinalPathNameByHandleW(
@@ -850,7 +900,8 @@ DWORD ResolveBrokerWorkingDirectory(std::wstring_view workingDirectory,
     {
         *checkedPath = std::move(components);
     }
-    else if (!std::filesystem::is_directory(canonicalDirectory, directoryError))
+    else if (authorizedWorkspace == nullptr &&
+             !std::filesystem::is_directory(canonicalDirectory, directoryError))
     {
         return directoryError ? static_cast<DWORD>(directoryError.value()) : ERROR_DIRECTORY;
     }
@@ -863,7 +914,7 @@ DWORD BrokerChildProcess::CreateSuspendedInJob(HANDLE token, std::wstring_view a
     const std::wstring& directory, BOOL inheritHandles, DWORD creationFlags,
     STARTUPINFOW& startupInfo, bool lowIntegrity, BrokerReadScope* readScope,
     const AppContainerOptions& appContainer, std::wstring* preparationContext,
-    bool confineInAppContainer, bool restrictCallerObjects)
+    bool confineInAppContainer, bool restrictCallerObjects, HANDLE workspaceRoot)
 {
     if (restrictCallerObjects && (readScope != nullptr || appContainer.enabled))
     {
@@ -938,8 +989,14 @@ DWORD BrokerChildProcess::CreateSuspendedInJob(HANDLE token, std::wstring_view a
         if (appContainer.enabled)
         {
             std::wstring context;
-            const DWORD error = PrepareBrokerAppContainerScope(
-                token, profileDirectory.data(), directory, appContainer, context, container);
+            const DWORD error = PrepareBrokerAppContainerScope(token,
+                profileDirectory.data(),
+                directory,
+                workspaceRoot,
+                appContainer,
+                context,
+                container,
+                appContainerFilesystem_);
             if (preparationContext)
             {
                 *preparationContext = std::move(context);
@@ -980,6 +1037,21 @@ DWORD BrokerChildProcess::CreateSuspendedInJob(HANDLE token, std::wstring_view a
             return error;
         }
     }
+    const auto verifyWorkspace = [&]
+    {
+        if (workspaceRoot == nullptr)
+        {
+            return DWORD {ERROR_SUCCESS};
+        }
+        std::wstring verifiedDirectory;
+        return ResolveBrokerWorkingDirectory(directory, verifiedDirectory, nullptr, workspaceRoot);
+    };
+    // Process creation takes a path. Check for changes before and after the suspended create.
+    DWORD workspaceError = verifyWorkspace();
+    if (workspaceError != ERROR_SUCCESS)
+    {
+        return workspaceError;
+    }
     SuspendedProcess process;
     if (!CreateProcessAsUserW(scopedToken ? scopedToken.get() : token,
             executable.c_str(),
@@ -996,6 +1068,11 @@ DWORD BrokerChildProcess::CreateSuspendedInJob(HANDLE token, std::wstring_view a
     {
         const DWORD processError = GetLastError();
         return processError;
+    }
+    workspaceError = verifyWorkspace();
+    if (workspaceError != ERROR_SUCCESS)
+    {
+        return workspaceError;
     }
     if (!AssignProcessToJobObject(job_.get(), process.process()))
     {
@@ -1025,10 +1102,11 @@ DWORD BrokerChildProcess::CreateSuspendedInJob(HANDLE token, std::wstring_view a
 DWORD LaunchBrokerConsoleHost(HANDLE token, std::wstring_view accountName,
     std::span<const std::wstring> arguments, std::wstring_view workingDirectory,
     BrokerChildProcess& child, bool lowIntegrity, BrokerReadScope* readScope,
-    const AppContainerOptions& appContainer, std::wstring* preparationContext)
+    const AppContainerOptions& appContainer, std::wstring* preparationContext,
+    HANDLE authorizedWorkspace)
 {
     if (token == nullptr || accountName.empty() || arguments.empty() || arguments.front().empty() ||
-        workingDirectory.empty())
+        workingDirectory.empty() || (appContainer.enabled && authorizedWorkspace == nullptr))
     {
         return ERROR_INVALID_PARAMETER;
     }
@@ -1037,7 +1115,8 @@ DWORD LaunchBrokerConsoleHost(HANDLE token, std::wstring_view accountName,
     std::vector<UniqueHandle> workspacePath;
     const DWORD workingDirectoryError = ResolveBrokerWorkingDirectory(workingDirectory,
         directory,
-        readScope != nullptr || appContainer.enabled ? &workspacePath : nullptr);
+        readScope != nullptr || appContainer.enabled ? &workspacePath : nullptr,
+        authorizedWorkspace);
     if (workingDirectoryError != ERROR_SUCCESS)
     {
         return workingDirectoryError;
@@ -1121,7 +1200,10 @@ DWORD LaunchBrokerConsoleHost(HANDLE token, std::wstring_view accountName,
             lowIntegrity,
             readScope,
             appContainer,
-            preparationContext);
+            preparationContext,
+            false,
+            false,
+            authorizedWorkspace);
         if (processError != ERROR_SUCCESS)
         {
             return processError;
@@ -1143,7 +1225,7 @@ DWORD LaunchBrokerInteractiveProcess(HANDLE token, std::wstring_view accountName
     const std::vector<BYTE>& callerLogonSid, BrokerChildProcess& child,
     InteractiveDesktopLeaseConnection& lease, bool lowIntegrity, BrokerReadScope* readScope,
     const AppContainerOptions& appContainer, bool shareLogonSid, std::wstring* appContainerSid,
-    bool allowCallerAccess)
+    bool allowCallerAccess, HANDLE authorizedWorkspace)
 {
     child.Reset();
     lease.Reset();
@@ -1157,7 +1239,8 @@ DWORD LaunchBrokerInteractiveProcess(HANDLE token, std::wstring_view accountName
         leaseNonce.empty() || callerLogonSid.empty() ||
         !IsValidSid(const_cast<BYTE*>(callerLogonSid.data())) ||
         !IsValidAppContainerOptions(appContainer) ||
-        (appContainer.enabled && (lowIntegrity || readScope != nullptr)))
+        (appContainer.enabled &&
+            (lowIntegrity || readScope != nullptr || authorizedWorkspace == nullptr)))
     {
         return ERROR_INVALID_PARAMETER;
     }
@@ -1173,8 +1256,10 @@ DWORD LaunchBrokerInteractiveProcess(HANDLE token, std::wstring_view accountName
     }
     std::wstring directory;
     std::vector<UniqueHandle> workspacePath;
-    const DWORD workingDirectoryError = ResolveBrokerWorkingDirectory(
-        workingDirectory, directory, readScope != nullptr ? &workspacePath : nullptr);
+    const DWORD workingDirectoryError = ResolveBrokerWorkingDirectory(workingDirectory,
+        directory,
+        readScope != nullptr || appContainer.enabled ? &workspacePath : nullptr,
+        authorizedWorkspace);
     if (workingDirectoryError != ERROR_SUCCESS)
     {
         return workingDirectoryError;
@@ -1252,7 +1337,8 @@ DWORD LaunchBrokerInteractiveProcess(HANDLE token, std::wstring_view accountName
         appContainer,
         nullptr,
         appContainer.enabled,
-        restrictCallerObjects);
+        restrictCallerObjects,
+        authorizedWorkspace);
     if (processError != ERROR_SUCCESS)
     {
         child.Reset();

@@ -24,6 +24,10 @@ class RegistrationService final
     [[nodiscard]] DWORD TakeOver(std::wstring_view accountName, bool allowEnable);
     [[nodiscard]] DWORD ResetPassword(
         std::wstring_view accountName, const SecurePassword& password) const;
+    [[nodiscard]] DWORD GetManagedAccountSid(
+        std::wstring_view accountName, std::vector<BYTE>& accountSid) const;
+    [[nodiscard]] DWORD GetEnrolledAccountSid(
+        std::wstring_view accountName, std::vector<BYTE>& accountSid) const;
     [[nodiscard]] DWORD Forget(std::wstring_view accountName);
     [[nodiscard]] DWORD Delete(std::wstring_view accountName);
     [[nodiscard]] DWORD List(std::vector<std::wstring>& accountNames) const;

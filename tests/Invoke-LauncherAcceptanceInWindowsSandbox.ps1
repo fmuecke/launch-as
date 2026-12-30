@@ -81,6 +81,7 @@ $artifactPaths = @(
     (Join-Path $PSScriptRoot 'Invoke-BrokerConsoleAcceptanceTest.ps1')
     (Join-Path $PSScriptRoot 'Invoke-BrokerProbeAcceptanceTest.ps1')
     (Join-Path $PSScriptRoot 'Invoke-BrokerSameAccountConcurrencyTest.ps1')
+    (Join-Path $PSScriptRoot 'Invoke-BrokerWorkspaceProvisioningTest.ps1')
     (Join-Path $PSScriptRoot 'Invoke-BrokerInteractiveAcceptanceTest.ps1')
     (Join-Path $PSScriptRoot 'Invoke-BrokerWriteScopeAcceptanceTest.ps1')
     (Join-Path $PSScriptRoot 'Invoke-AppContainerAcceptanceTest.ps1')

@@ -26,22 +26,25 @@ template <std::size_t Size>
 
 int wmain()
 {
-    for (const auto* flag : {L"--workspace", L"--working-directory"})
+    auto workspaceArguments = std::array {
+        L"launch-as.exe",
+        L"--user",
+        L"LaunchAsUser",
+        L"--workspace",
+        L"C:\\dev\\my project",
+        L"--",
+        L"C:\\Windows\\System32\\cmd.exe"
+    };
+    const auto location = Parse(workspaceArguments);
+    if (!Expect(location && location->workspace == L"C:\\dev\\my project",
+            L"The workspace option did not preserve the path."))
     {
-        const auto location = Parse(std::array {
-            L"launch-as.exe",
-            L"--user",
-            L"LaunchAsUser",
-            flag,
-            L"C:\\dev\\my project",
-            L"--",
-            L"C:\\Windows\\System32\\cmd.exe"
-        });
-        if (!Expect(location && location->workspace == L"C:\\dev\\my project",
-                L"The workspace option did not preserve the path."))
-        {
-            return 1;
-        }
+        return 1;
+    }
+    workspaceArguments[3] = L"--working-directory";
+    if (!Expect(!Parse(workspaceArguments), L"The removed working-directory option was accepted."))
+    {
+        return 1;
     }
 
     const auto sharedLogon = Parse(std::array {

@@ -66,7 +66,7 @@ try {
         throw 'The controlled caller process did not start.'
     }
 
-    $arguments = '--mode interactive --share-logon-sid --user {0} --working-directory "{1}" -- "{2}" "{3}" "{4}" 30000 "{5}" deny-caller-access {6}' -f `
+    $arguments = '--mode interactive --share-logon-sid --user {0} --workspace "{1}" -- "{2}" "{3}" "{4}" 30000 "{5}" deny-caller-access {6}' -f `
         $account, $BinaryDirectory, $probe, $reportPath, $windowTitle, $callerEventName, $callerProcess.Id
     @('@echo off', ('"{0}" {1}' -f $launcher, $arguments),
         'set "launcherExitCode=%ERRORLEVEL%"',

@@ -51,7 +51,9 @@ enum class RequestOperation
     TakeOver,
     List,
     Forget,
-    Delete
+    Delete,
+    WorkspaceProvision,
+    WorkspaceRevoke
 };
 
 [[nodiscard]] std::wstring_view RequestOperationName(RequestOperation operation) noexcept;
@@ -120,7 +122,8 @@ enum class ParseResult
     DWORD& win32Error);
 // The broker accepts force only with TakeOver.
 [[nodiscard]] std::string BuildManagementRequest(RequestOperation operation,
-    std::wstring_view requestId, std::wstring_view profileId, bool force = false);
+    std::wstring_view requestId, std::wstring_view profileId, bool force = false,
+    std::wstring_view workspace = {});
 [[nodiscard]] bool BuildConsoleLaunchRequest(std::wstring_view requestId,
     std::wstring_view profileId, std::span<const std::wstring> arguments,
     std::wstring_view workingDirectory, std::wstring_view pipeIn, std::wstring_view pipeOut,
@@ -148,10 +151,11 @@ enum class ParseResult
 [[nodiscard]] bool ParseLaunchSuccessResponse(std::string_view response,
     std::wstring_view requestId, DWORD& processId, std::wstring* appContainerSid = nullptr);
 [[nodiscard]] bool ParseInteractiveCompletionResponse(
-    std::string_view response, std::wstring_view requestId);
-[[nodiscard]] std::string BuildLaunchExitResponse(std::wstring_view requestId, DWORD exitCode);
-[[nodiscard]] bool ParseLaunchExitResponse(
-    std::string_view response, std::wstring_view requestId, DWORD& exitCode);
+    std::string_view response, std::wstring_view requestId, bool* cleanupPending = nullptr);
+[[nodiscard]] std::string BuildLaunchExitResponse(std::wstring_view requestId, DWORD exitCode,
+    bool cleanupPending = false, DWORD cleanupError = ERROR_SUCCESS);
+[[nodiscard]] bool ParseLaunchExitResponse(std::string_view response, std::wstring_view requestId,
+    DWORD& exitCode, bool* cleanupPending = nullptr, DWORD* cleanupError = nullptr);
 [[nodiscard]] std::string BuildLaunchHostFailureResponse(
     std::wstring_view requestId, DWORD hostExitCode, std::wstring_view diagnostics);
 [[nodiscard]] bool ParseLaunchHostFailureResponse(std::string_view response,

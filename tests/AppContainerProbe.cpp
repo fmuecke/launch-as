@@ -12,6 +12,7 @@
 #include <array>
 #include <filesystem>
 #include <iostream>
+#include <sddl.h>
 #include <string>
 #include <vector>
 #include <windns.h>
@@ -75,6 +76,74 @@ bool HasMediumLabel(const std::filesystem::path& path)
 
 int wmain(int argc, wchar_t** argv)
 {
+    if (argc == 3 && std::wstring_view(argv[1]) == L"--hold-workspace")
+    {
+        if (!Expect(CanOpen(L"ready.txt", FILE_WRITE_DATA, CREATE_NEW),
+                L"Could not create ready marker."))
+        {
+            return 1;
+        }
+        const ULONGLONG deadline = GetTickCount64() + 30'000;
+        while (!CanOpen(L"release.txt", FILE_READ_DATA))
+        {
+            if (GetTickCount64() >= deadline)
+            {
+                std::wcerr << L"Timed out waiting for workspace release.\n";
+                return 1;
+            }
+            Sleep(50);
+        }
+        const std::wstring_view outside(argv[2]);
+        return Expect(outside == L"-" || !CanOpen(outside, FILE_READ_DATA),
+                   L"Could read the other active AppContainer workspace.") &&
+                       Expect(CanOpen(L"done.txt", FILE_WRITE_DATA, CREATE_NEW),
+                           L"Could not create completion marker.")
+                   ? 0
+                   : 1;
+    }
+    if (argc >= 3 && std::wstring_view(argv[1]) == L"--check-profile-lease-cleanup")
+    {
+        std::vector<wchar_t> profile(32'768);
+        const DWORD length = GetEnvironmentVariableW(
+            L"USERPROFILE", profile.data(), static_cast<DWORD>(profile.size()));
+        if (length == 0 || length >= profile.size())
+        {
+            return 1;
+        }
+        const std::filesystem::path root(profile.data());
+        for (const auto& path : {root, root / L"appcontainer-existing" / L"history.txt"})
+        {
+            LocalAllocation<PSECURITY_DESCRIPTOR> descriptor;
+            LocalAllocation<LPWSTR> text;
+            if (GetNamedSecurityInfoW(path.c_str(),
+                    SE_FILE_OBJECT,
+                    DACL_SECURITY_INFORMATION,
+                    nullptr,
+                    nullptr,
+                    nullptr,
+                    nullptr,
+                    descriptor.address()) != ERROR_SUCCESS ||
+                !ConvertSecurityDescriptorToStringSecurityDescriptorW(descriptor.get(),
+                    SDDL_REVISION_1,
+                    DACL_SECURITY_INFORMATION,
+                    text.address(),
+                    nullptr))
+            {
+                return 1;
+            }
+            for (int index = 2; index < argc; ++index)
+            {
+                if (std::wstring_view(text.get()).find(argv[index]) != std::wstring_view::npos)
+                {
+                    std::wcerr << L"Profile path still grants " << argv[index] << L": "
+                               << path.native() << L"\n";
+                    return 1;
+                }
+            }
+        }
+        std::wcout << L"AppContainer profile lease cleanup passed\n";
+        return 0;
+    }
     if (argc == 3 && std::wstring_view(argv[1]) == L"--check-modify")
     {
         const auto open = [&](DWORD access)
@@ -143,8 +212,8 @@ int wmain(int argc, wchar_t** argv)
                 L"New files did not inherit AppContainer access.") ||
             !Expect(CanOpen(work / L"managed-moved-in.txt", GENERIC_READ | GENERIC_WRITE),
                 L"Relaunch did not propagate access to a managed-account-owned moved-in file.") ||
-            !Expect(!CanOpen(work / L"moved-in.txt", GENERIC_READ),
-                L"Relaunch unexpectedly granted access to a moved-in file."))
+            !Expect(CanOpen(work / L"moved-in.txt", GENERIC_READ | GENERIC_WRITE),
+                L"Relaunch did not grant access to the caller-owned moved-in file."))
         {
             return 1;
         }
@@ -257,6 +326,38 @@ int wmain(int argc, wchar_t** argv)
                     GENERIC_READ | GENERIC_WRITE),
             L"Existing managed-profile contents did not receive AppContainer access."))
     {
+        return 1;
+    }
+    const std::filesystem::path profilePath(profile.data());
+    const auto profileParent = profilePath.parent_path();
+    const auto profileName = profilePath.filename();
+    const auto openParent = [&](DWORD access)
+    {
+        UniqueHandle directory(CreateFileW(profileParent.c_str(),
+            access,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            nullptr,
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS,
+            nullptr));
+        return directory ? ERROR_SUCCESS : GetLastError();
+    };
+    const DWORD traverseError = openParent(FILE_TRAVERSE);
+    const DWORD listError = openParent(FILE_LIST_DIRECTORY);
+    std::wcout << L"Managed profile parent '" << profileParent.native() << L"': traverse="
+               << traverseError << L", list=" << listError << L"\n";
+    if (!Expect(traverseError == ERROR_SUCCESS,
+            L"The managed profile parent must allow an explicit traverse open.") ||
+        !Expect(listError == ERROR_ACCESS_DENIED,
+            L"The managed profile parent unexpectedly allows directory listing."))
+    {
+        return 1;
+    }
+    if (!SetCurrentDirectoryW(profileParent.c_str()) ||
+        !SetCurrentDirectoryW(profileName.c_str()) || !SetCurrentDirectoryW(work.c_str()))
+    {
+        const DWORD error = GetLastError();
+        std::wcerr << L"Could not navigate through the managed profile parent: " << error << L"\n";
         return 1;
     }
     if (argc == 4)

@@ -9,17 +9,14 @@
 #include <Aclapi.h>
 #include <algorithm>
 #include <array>
-#include <mutex>
 #include <shlobj.h>
+#include <utility>
 #include <winternl.h>
 
 namespace launch_as::broker
 {
 namespace
 {
-// Different accounts can share the same base folders. Serialize complete ACL operations
-// so one account's read/modify/write cannot resurrect another account's removed deny.
-std::mutex readScopeMutex;
 #ifdef LAUNCH_AS_TESTING
 thread_local DWORD (*volumeProbeForTesting)(std::wstring_view, UINT&) = nullptr;
 #endif
@@ -124,7 +121,7 @@ BrokerReadScope::~BrokerReadScope() { static_cast<void>(Restore()); }
 
 void BrokerReadScope::SetObserver(Observer observer)
 {
-    std::lock_guard lock(readScopeMutex);
+    std::lock_guard lock(brokerReadScopeAclMutex);
     observer_ = std::move(observer);
 }
 
@@ -282,7 +279,7 @@ DWORD BrokerReadScope::SetAccess(Entry& entry, DWORD mask, bool readableRoot)
 
 DWORD BrokerReadScope::Restore()
 {
-    std::lock_guard lock(readScopeMutex);
+    std::lock_guard lock(brokerReadScopeAclMutex);
     DWORD firstError = ERROR_SUCCESS;
     for (auto& [path, entry] : entries_)
     {
@@ -472,7 +469,18 @@ DWORD BrokerReadScope::Visit(
     }
 }
 
-DWORD BrokerReadScope::ValidateWorkspace(HANDLE token, const std::vector<UniqueHandle>& pins)
+std::wstring BrokerReadScope::WorkspaceAclDiagnostic(DWORD error, std::wstring_view account) const
+{
+    if (workspaceAclError_.empty())
+    {
+        return {};
+    }
+    return workspaceAclError_ + (error == ERROR_INVALID_ACL ? L" to '" : L" for '") +
+           std::wstring(account) + L"'.";
+}
+
+DWORD BrokerReadScope::ValidateWorkspace(
+    HANDLE token, const std::vector<UniqueHandle>& pins, bool requireRootAccess)
 {
     HANDLE raw = nullptr;
     if (!DuplicateToken(token, SecurityIdentification, &raw))
@@ -556,10 +564,11 @@ DWORD BrokerReadScope::ValidateWorkspace(HANDLE token, const std::vector<UniqueH
             failurePath_ += L" (cannot check directory ACL)";
             return error;
         }
-        if (!allowed)
-        {
-            continue;
-        }
+        granted = allowed ? granted : 0;
+        constexpr DWORD requiredRootAccess =
+            FILE_GENERIC_READ | FILE_GENERIC_WRITE | FILE_GENERIC_EXECUTE;
+        const bool missingRootAccess = requireRootAccess && index + 1 == pins.size() &&
+                                       (granted & requiredRootAccess) != requiredRootAccess;
         std::wstring_view right;
         if (granted & WRITE_DAC)
         {
@@ -577,7 +586,7 @@ DWORD BrokerReadScope::ValidateWorkspace(HANDLE token, const std::vector<UniqueH
         {
             right = L"FILE_DELETE_CHILD";
         }
-        else
+        else if (!missingRootAccess)
         {
             continue;
         }
@@ -590,6 +599,30 @@ DWORD BrokerReadScope::ValidateWorkspace(HANDLE token, const std::vector<UniqueH
         if (displayPath.size() == 2 && displayPath[1] == L':')
         {
             displayPath += L'\\';
+        }
+        if (right.empty())
+        {
+            constexpr std::array<std::pair<DWORD, std::wstring_view>, 3> accessNames {
+                {{FILE_GENERIC_READ, L"read"},
+                    {FILE_GENERIC_WRITE, L"write"},
+                    {FILE_GENERIC_EXECUTE, L"execute"}}
+            };
+            std::wstring missing;
+            for (const auto& [mask, name] : accessNames)
+            {
+                if ((granted & mask) != mask)
+                {
+                    if (!missing.empty())
+                    {
+                        missing += L", ";
+                    }
+                    missing += name;
+                }
+            }
+            workspaceAclError_ =
+                L"Workspace '" + displayPath + L"' is missing " + missing + L" access";
+            failurePath_ += L" (missing " + missing + L" access)";
+            return ERROR_ACCESS_DENIED;
         }
         workspaceAclError_ = L"Folder '" + displayPath + L"' grants ";
         workspaceAclError_ += right;
@@ -605,7 +638,7 @@ DWORD BrokerReadScope::EnsureRoots(HANDLE token, std::span<const std::wstring> v
     std::span<const std::wstring> readable, std::wstring_view profile, std::wstring_view work,
     DWORD maximumObjects, DWORD timeoutMilliseconds, bool validateWorkspace)
 {
-    std::lock_guard lock(readScopeMutex);
+    std::lock_guard lock(brokerReadScopeAclMutex);
     ClearFailurePath();
     std::vector<BYTE> user;
     DWORD error = QueryTokenInformation(token, TokenUser, user);
@@ -657,7 +690,7 @@ DWORD BrokerReadScope::EnsureRoots(HANDLE token, std::span<const std::wstring> v
             failurePath_ += L" (workspace is inside the managed account profile)";
             return ERROR_BAD_PATHNAME;
         }
-        error = ValidateWorkspace(token, pins);
+        error = ValidateWorkspace(token, pins, true);
         if (error != ERROR_SUCCESS)
         {
             return error;
@@ -756,7 +789,7 @@ DWORD BrokerReadScope::EnsureWindowsNamespace(HANDLE token)
 
 DWORD BrokerReadScope::EnsureNamespaceDirectories(std::span<const std::wstring> directories)
 {
-    std::lock_guard lock(readScopeMutex);
+    std::lock_guard lock(brokerReadScopeAclMutex);
     if (userSid_.empty())
     {
         return ERROR_INVALID_STATE;

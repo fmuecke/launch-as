@@ -8,6 +8,7 @@
 
 #include <functional>
 #include <map>
+#include <mutex>
 #include <span>
 #include <string>
 #include <string_view>
@@ -15,6 +16,9 @@
 
 namespace launch_as::broker
 {
+// Read-scope restoration can overlap AppContainer preparation on a shared profile parent.
+inline std::mutex brokerReadScopeAclMutex;
+
 #ifdef LAUNCH_AS_TESTING
 void SetBrokerReadScopeVolumeProbeForTesting(
     DWORD (*probe)(std::wstring_view, UINT& driveType)) noexcept;
@@ -34,6 +38,8 @@ class BrokerReadScope final
     ~BrokerReadScope();
     void SetObserver(Observer observer);
     [[nodiscard]] DWORD Ensure(HANDLE token, std::wstring_view profile, std::wstring_view work);
+    [[nodiscard]] DWORD ValidateWorkspace(
+        HANDLE token, const std::vector<UniqueHandle>& pins, bool requireRootAccess = false);
     [[nodiscard]] DWORD Restore();
     void ClearFailurePath() noexcept
     {
@@ -41,10 +47,7 @@ class BrokerReadScope final
         workspaceAclError_.clear();
     }
     [[nodiscard]] const std::wstring& failurePath() const noexcept { return failurePath_; }
-    [[nodiscard]] const std::wstring& workspaceAclError() const noexcept
-    {
-        return workspaceAclError_;
-    }
+    [[nodiscard]] std::wstring WorkspaceAclDiagnostic(DWORD error, std::wstring_view account) const;
 #ifdef LAUNCH_AS_TESTING
     [[nodiscard]] DWORD EnsureForTesting(HANDLE token, std::span<const std::wstring> volumes,
         std::span<const std::wstring> readable, std::wstring_view profile, std::wstring_view work,
@@ -66,7 +69,6 @@ class BrokerReadScope final
         std::span<const std::wstring> readable, std::wstring_view profile, std::wstring_view work,
         DWORD maximumObjects = 10'000, DWORD timeoutMilliseconds = 30'000,
         bool validateWorkspace = true);
-    [[nodiscard]] DWORD ValidateWorkspace(HANDLE token, const std::vector<UniqueHandle>& pins);
     [[nodiscard]] DWORD Visit(std::wstring_view path, UniqueHandle object, DWORD depth,
         DWORD& remaining, ULONGLONG deadline);
     [[nodiscard]] DWORD SetAccess(Entry& entry, DWORD mask, bool readableRoot = false);

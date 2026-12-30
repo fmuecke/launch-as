@@ -119,8 +119,8 @@ From a normal terminal, launch a configured launch-as-managed account in the cur
 creates the terminal data pipes, and returns the target program's exit code. The broker owns the
 temporary launch password and kills the console job when the client control connection closes.
 
-The workspace is the child process's initial current directory. If you omit `--workspace`, the
-launcher uses its own current directory. Existing scripts can still use the old `--working-directory` alias.
+The workspace is the child's initial current directory. Restricted and AppContainer launches
+require `--workspace`. Ordinary launches default to the caller's current directory.
 
 For a GUI program, select interactive mode explicitly:
 
@@ -194,8 +194,8 @@ Program Files; many desktop apps do not run in an AppContainer. `--restrict-acce
 `--low-integrity` and `--allow-container-creation` are not supported in this mode.
 Theming needs the caller to be the desktop's signed-in user.
 
-**Known limitation:** after an AppContainer launch, a later `--low-integrity` console launch of the
-same account fails its write-scope checks. This predates interactive AppContainers.
+**Legacy profile ACLs:** A later `--low-integrity` console launch failed its write-scope checks
+in tests of the earlier AppContainer implementation that left profile grants in place.
 
 The theming, isolation and clipboard results are measured in the
 [theming and logon SID spike](discovery/Spike%20-%20interactive%20theming%20and%20logon%20SID.md).
@@ -270,33 +270,36 @@ AppContainer cannot combine with `--restrict-access` or `--low-integrity`.
 capability and loopback configuration from execution, with explicit provisioning, session
 start/stop and cleanup, remains an open design discussion; see [TODO.md](TODO.md).
 
-The terminal host stays outside the container; the command and its descendants run inside it
-at Low integrity. The broker adds an inheritable Modify grant on the managed profile and
-workspace roots. It verifies the account's existing read/write/execute access and pins
-each root and its ancestors before changing the root ACL. On every launch, Windows propagates
-the grants to existing children while impersonating the managed account, using its ordinary
-metadata permissions. Protected child ACLs remain unchanged. New children inherit access normally.
-Integrity labels remain unchanged;
-AppContainer package grants permit writes to Medium-integrity files. Explicit inheritable
-Medium labels can prevent new-file creation (error 1314); setup does not override that policy.
-Volume roots, Windows, Program Files, ProgramData and the common Users directory are rejected.
+The terminal host stays outside the container. The command and its descendants run inside it
+at Low integrity. The broker leases inheritable Modify access on the managed profile and
+workspace, plus non-inheriting traverse and read-attributes access on the profile's parent,
+typically `C:\Users`. It checks the account's existing access and pins the directories before
+editing their ACLs. Overlapping jobs share each lease by directory and package SID.
+The broker preserves grants it finds during the initial walk and releases its grants after
+the last job sharing them exits. The SYSTEM broker updates existing entries by handle,
+including caller-owned files. The walk skips protected ACLs, reparse points, and files with
+multiple hard links. New children inherit access normally. Integrity labels remain unchanged.
+Package grants permit writes to Medium-integrity files, while explicit inheritable Medium
+labels can still prevent new-file creation (error 1314).
+Volume roots, Windows, Program Files, ProgramData and the common Users directory are rejected
+as workspaces.
 
-Existing files that the managed account cannot update may still need preparation by their owner.
-Use the printed `AppContainer SID: S-1-15-2-...` and apply ordinary Windows inheritance:
+To explicitly authorize a protected directory, its owner can use the printed
+`AppContainer SID: S-1-15-2-...` and ordinary Windows inheritance:
 
 ```powershell
 $containerSid = 'S-1-15-2-...' # Replace with the printed SID.
-icacls.exe C:\dev\project /grant "*${containerSid}:(OI)(CI)M"
+icacls.exe C:\dev\project\protected-folder /grant "*${containerSid}:(OI)(CI)M"
 ```
 
-This propagates permissions where the owner has normal metadata rights. Automatic propagation
-already covers account-owned profile and workspace contents; it never uses SYSTEM rights on
-descendants. Files that do not inherit can remain inaccessible.
-The profile name and its grants are specific to the account, workspace path and resolved capabilities.
-AppContainer profiles and grants remain after exit, including failed launches. Moving a
-prepared tree preserves its ACLs. Hard links share one ACL: propagation under the account's metadata rights can expose a linked file
-through its names outside the workspace too. Junctions do not grant access to their targets. Existing AppContainer/capability grants and Windows resources
-accessible to All Application Packages remain available: this is not an exact two-directory allowlist.
+The owner's grant persists independently of the broker's leases.
+The AppContainer profile is specific to the account, workspace path and resolved capabilities
+and persists after exit. The launcher reports when the broker needs to finish filesystem cleanup
+in the background. Stopping the broker before cleanup succeeds can leave grants behind. Files
+can retain grants if moved outside the leased trees, given another hard link, or protected after
+propagation. A file moved into a leased tree after the initial walk can lose an independently
+inherited Modify grant for the same package SID during cleanup. Existing capability grants,
+including access to Windows resources available to All Application Packages, remain effective.
 Place agent runtimes in the workspace, managed profile or a location already readable by
 AppContainers, such as Program Files, so the confined command can load its dependencies.
 Preparation failures record the operation and path in the broker log, collected by `--log`.
@@ -381,16 +384,43 @@ content changed in its writable profile.
 
 ### Workspace permissions
 
-Both `--restrict-access` and AppContainer require a workspace outside the managed account's
-Windows profile. For `--restrict-access`, provision the workspace under trusted directories. Grant the
-managed account read and execute access and permission to create files and subdirectories on
-the root. Grant inheritable Modify on its contents so the account can edit, rename, and delete
-them. The broker grants no workspace write permissions.
+Set the workspace ACLs before launching with `--restrict-access` or `--appcontainer-experimental`.
+You can grant the account access from an elevated terminal:
+
+```powershell
+.\launch-as-admin.exe workspace provision LaunchAsUser C:\dev\project
+.\launch-as.exe --user LaunchAsUser --restrict-access --workspace C:\dev\project -- C:\Windows\System32\cmd.exe
+.\launch-as-admin.exe workspace revoke LaunchAsUser C:\dev\project
+```
+
+The broker uses directory ACLs to validate access. Administrator-managed ACLs also work when
+they meet the same requirements. Concurrent read-restricted jobs under the same account share
+its active read scope.
+
+Use an absolute local path outside the managed account's Windows profile and under trusted
+directories, on a filesystem that supports ACLs and directory change notifications. Provisioning
+grants read, execute, and creation rights on the root and inheritable Modify on its contents
+directly to the managed account SID. New children inherit the grant.
+The broker propagates the root grant to eligible existing children by handle and skips protected
+ACLs, reparse points, and multiply linked files. If the tree keeps changing during provisioning,
+retry after the changes stop.
 
 The managed account must lack DELETE on the workspace and its ancestors, FILE_DELETE_CHILD
 on the ancestors, and WRITE_DAC and WRITE_OWNER throughout the path. Check ownership and
 group grants as well. A failed check rejects the launch. The CLI identifies the offending folder
 and permission, which are also recorded in the `launch-as-broker` Application event.
+
+Provision and revoke return busy while the account has an active broker session. Once the
+account is idle, revocation disables the root grant before cleaning up eligible descendants.
+The broker records the directory identity and which workspace permissions it added. To revoke a
+directory moved on the same volume, use its current path or the original path with its recorded
+spelling. Revocation preserves matching root grants and descendant grants found during the initial
+walk. Creating, removing, or renaming
+entries during cleanup keeps revocation pending. Retry after those changes stop. An identical
+inherited entry moved into the tree after provision can be removed.
+Files moved out of the tree or made
+protected or multiply linked can retain grants. Retry revocation if cleanup fails. Revoke
+workspace grants before removing or replacing the enrolled account.
 
 For a combined `--restrict-access --low-integrity` launch, have the owner or administrator
 apply an inheritable Low integrity label to the workspace root in advance.

@@ -40,6 +40,29 @@ function Invoke-WorkspaceAdmin {
     Assert-NativeResult $admin (@('workspace', $Operation, $Account) + $Arguments) -Reject:$Reject -Match $Match
 }
 
+# Starts a restricted session that stays active until release.txt appears in its workspace.
+function Start-HeldWorkspaceSession {
+    param([string] $Name, [string] $Workspace, [string] $ClientLog)
+    $command = @'
+Set-Content -LiteralPath ready.txt -Value ready -ErrorAction Stop
+$deadline = [DateTime]::UtcNow.AddSeconds(30)
+while (-not (Test-Path -LiteralPath release.txt)) {
+    if ([DateTime]::UtcNow -ge $deadline) { exit 1 }
+    Start-Sleep -Milliseconds 50
+}
+exit 0
+'@
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
+    $arguments = @('--user', $Name, '--restrict-access', '--workspace', $Workspace, '--',
+        "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe", '-NoProfile',
+        '-NonInteractive', '-EncodedCommand', $encoded)
+    $process = Start-Process -FilePath $launcher -ArgumentList $arguments -PassThru -NoNewWindow `
+        -RedirectStandardOutput $ClientLog -RedirectStandardError "$ClientLog.err"
+    # Reading the handle keeps the exit code available after the process ends.
+    $null = $process.Handle
+    $process
+}
+
 function Wait-WorkspaceMarker {
     param([string] $Path, [Diagnostics.Process] $Client, [string] $ClientLog)
     $deadline = [DateTime]::UtcNow.AddSeconds(15)
@@ -59,19 +82,13 @@ function Assert-WorkspaceAccountLifecycle {
     $renamed = "ws-old-$suffix"
     $workspace = Join-Path $root 'account-lifecycle'
     $null = New-Item -ItemType Directory -Path $workspace
-    $probe = Join-Path $workspace 'hold-probe.exe'
-    Copy-Item -LiteralPath (Join-Path $BinaryDirectory 'LauncherAppContainerProbe.exe') -Destination $probe
     $log = Join-Path $root 'account-lifecycle.log'
     $client = $null
     try {
         $null = Assert-NativeResult $admin @('create', $name)
         $oldSid = (Get-LocalUser -Name $name).SID.Value
         $null = Assert-NativeResult $admin @('workspace', 'provision', $name, $workspace)
-        $arguments = @('--user', $name, '--appcontainer-experimental', '--workspace', $workspace,
-            '--', $probe, '--hold-workspace', '-')
-        $client = Start-Process -FilePath $launcher -ArgumentList $arguments -PassThru -NoNewWindow `
-            -RedirectStandardOutput $log -RedirectStandardError "$log.err"
-        $null = $client.Handle
+        $client = Start-HeldWorkspaceSession $name $workspace $log
         Wait-WorkspaceMarker (Join-Path $workspace 'ready.txt') $client $log
         $null = Assert-NativeResult $admin @('workspace', 'revoke', $alternateCase, $workspace) `
             -Reject -Match 'active sessions'
@@ -107,12 +124,7 @@ try {
     $null = New-Item -ItemType Directory -Path (Join-Path $first 'existing'), $second, $outside
     $firstFile = Join-Path $first 'existing\old.txt'
     Set-Content -LiteralPath $firstFile -Value 'original'
-    $probe = Join-Path $first 'hold-probe.exe'
-    $secondProbe = Join-Path $second 'hold-probe.exe'
-    Copy-Item -LiteralPath (Join-Path $BinaryDirectory 'LauncherAppContainerProbe.exe') -Destination $probe
-    Copy-Item -LiteralPath $probe -Destination $secondProbe
-    $secondRelease = Join-Path $second 'release.txt'
-    Set-Content -LiteralPath $secondRelease -Value 'release'
+    Set-Content -LiteralPath (Join-Path $second 'release.txt') -Value 'release'
 
     $accountSid = (Get-LocalUser -Name $Account).SID.Value
     $manual = Join-Path $first 'independent-grant'
@@ -131,10 +143,8 @@ try {
     $null = Assert-NativeResult 'icacls.exe' @($protected, '/inheritance:d', '/Q')
     $protectedAcl = (Get-Acl -LiteralPath $protected).Sddl
 
-    foreach ($mode in @('--restrict-access', '--appcontainer-experimental')) {
-        $null = Assert-NativeResult $launcher @('--user', $Account, $mode,
-            '--', $cmd, '/d', '/c', 'exit', '0') -Reject -Match 'Specify --workspace'
-    }
+    $null = Assert-NativeResult $launcher @('--user', $Account, '--restrict-access',
+        '--', $cmd, '/d', '/c', 'exit', '0') -Reject -Match 'Specify --workspace'
 
     $enrollmentDirectory = Join-Path $env:ProgramData 'launch-as\enrollments'
     $enrollmentFiles = @(Get-ChildItem -LiteralPath $enrollmentDirectory -File -Name)
@@ -155,12 +165,10 @@ try {
         throw 'Provisioning changed a protected or external hard-linked ACL.'
     }
     Restart-Service -Name 'launch-as-broker'
-    foreach ($mode in @('--restrict-access', '--appcontainer-experimental')) {
-        $null = Assert-NativeResult $launcher @('--user', $Account, $mode, '--workspace', $first, '--',
-            $cmd, '/d', '/c', 'cd') -Match ([regex]::Escape($first))
-        $null = Assert-NativeResult $launcher @('--user', $Account, $mode, '--workspace', $second,
-            '--', $cmd, '/d', '/c', 'exit', '0') -Reject
-    }
+    $null = Assert-NativeResult $launcher @('--user', $Account, '--restrict-access',
+        '--workspace', $first, '--', $cmd, '/d', '/c', 'cd') -Match ([regex]::Escape($first))
+    $null = Assert-NativeResult $launcher @('--user', $Account, '--restrict-access',
+        '--workspace', $second, '--', $cmd, '/d', '/c', 'exit', '0') -Reject
     $null = Invoke-WorkspaceAdmin 'provision' @($second)
     if (Compare-Object $enrollmentFiles @(Get-ChildItem -LiteralPath $enrollmentDirectory -File -Name)) {
         throw 'Workspace provisioning created an enrollment record.'
@@ -179,11 +187,7 @@ try {
         '--', $cmd, '/d', '/c', "type $new && type release.txt") -Match '(?s)new.*release'
 
     $log = Join-Path $root 'active.log'
-    $arguments = @('--user', $Account, '--appcontainer-experimental', '--workspace', $first,
-        '--', $probe, '--hold-workspace', $secondRelease)
-    $client = Start-Process -FilePath $launcher -ArgumentList $arguments -PassThru -NoNewWindow `
-        -RedirectStandardOutput $log -RedirectStandardError "$log.err"
-    $null = $client.Handle
+    $client = Start-HeldWorkspaceSession $Account $first $log
     try {
         Wait-WorkspaceMarker (Join-Path $first 'ready.txt') $client $log
         $activeAcl = (Get-Acl -LiteralPath $first).Sddl
@@ -193,21 +197,10 @@ try {
         if ((Get-Acl -LiteralPath $first).Sddl -ne $activeAcl) {
             throw 'Rejected workspace commands changed the active workspace ACL.'
         }
-        $sidPattern = 'AppContainer SID: (S-1-15-2-(?:\d+-)*\d+)'
-        $secondOutput = Assert-NativeResult $launcher @('--user', $Account,
-            '--appcontainer-experimental', '--workspace', $second, '--', $secondProbe,
-            '--hold-workspace', $new) -Match $sidPattern
-        if ($client.HasExited) { throw 'The first AppContainer exited before the isolation check finished.' }
         Set-Content -LiteralPath (Join-Path $first 'release.txt') -Value 'release'
         if (-not $client.WaitForExit(20000) -or $client.ExitCode -ne 0) {
             throw "The first workspace job did not finish successfully. $(Get-Content -LiteralPath $log, "$log.err" -Raw)"
         }
-        $firstSid = [regex]::Match((Get-Content -LiteralPath $log -Raw), $sidPattern)
-        $secondSid = [regex]::Match($secondOutput, $sidPattern)
-        if (-not $firstSid.Success -or $firstSid.Groups[1].Value -eq $secondSid.Groups[1].Value) {
-            throw 'The two AppContainer workspaces did not use distinct package SIDs.'
-        }
-        Write-Host 'AppContainer access was isolated between two provisioned workspaces.'
     }
     finally {
         if (-not $client.HasExited) { Stop-Process -Id $client.Id -Force -ErrorAction SilentlyContinue }

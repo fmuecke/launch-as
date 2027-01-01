@@ -11,11 +11,6 @@
 
 namespace launch_as
 {
-namespace
-{
-
-} // namespace
-
 void PrintUsage()
 {
     std::wcerr << LR"usage(Usage:
@@ -25,15 +20,14 @@ void PrintUsage()
                       [--restrict-access] [--low-integrity] [--log]
                       [--allow-container-creation]
                       [--share-logon-sid [--allow-caller-access]]
-                      [--appcontainer-experimental [--appcontainer-capability <name-or-SID>]...]
                       -- <absolute-executable> [arguments...]
 
   Starts a console session by default, or a GUI process on the caller's shared desktop in
   interactive mode, through launch-as-broker. Create or take over the account first with the
   elevated launch-as-admin command. The client never accepts or stores passwords.
 
-  The workspace becomes the child's initial current directory. Specify it for restricted
-  and AppContainer launches. Ordinary launches default to the caller's current directory.
+  The workspace becomes the child's initial current directory. Specify it for
+  restricted launches. Ordinary launches default to the caller's current directory.
 
   --restrict-access uses a write-restricted token and temporarily denies other local folders.
   Read access remains available to Windows, Program Files, the profile, and the workspace.
@@ -56,24 +50,12 @@ void PrintUsage()
   caller processes and named objects that admit only that SID. Programs with their own
   sandbox, such as Chromium-based ones, may not start under it.
 
-  --allow-caller-access requires --share-logon-sid without an AppContainer and removes that
-  restricted token. SECURITY: the child can then read the memory of caller processes, terminate
+  --allow-caller-access requires --share-logon-sid and removes that restricted token. SECURITY: the child can then read the memory of caller processes, terminate
   them and use caller named objects wherever their ACLs admit the caller's logon SID.
   --restrict-access and --low-integrity do not restore that separation. Confine untrusted
-  workloads separately, for example in an AppContainer or a validated MXC setup. Combining
+  workloads separately, for example in a validated MXC setup. Combining
   --share-logon-sid with --restrict-access or --allow-container-creation requires this option.
 
-  --appcontainer-experimental confines the command and descendants, with zero capabilities by default.
-  Repeat --appcontainer-capability to grant Windows capability names or S-1-15-3-... SIDs.
-  The broker leases package access on eligible profile and workspace contents.
-  Protected ACLs, reparse points, and multiply linked files are skipped.
-  Integrity labels are unchanged. The container SID is printed for permission setup.
-  The printed container identity depends on account, workspace and capabilities.
-  Loopback access must be prepared separately; network capabilities can enable DNS-service access.
-  In interactive mode the container shares the caller's logon SID, so its windows are themed;
-  the launcher colours the account's window borders.
-  Interactive containers take no --allow-container-creation.
-  AppContainer cannot combine with --restrict-access or --low-integrity.
 
 )usage";
     std::wcerr << std::endl;
@@ -95,15 +77,6 @@ std::optional<Options> ParseOptions(std::span<wchar_t*> arguments)
     for (std::size_t index = firstOptionIndex; index < arguments.size(); ++index)
     {
         const std::wstring_view name(arguments[index]);
-        if (name == L"--appcontainer-experimental")
-        {
-            if (options.appContainer.enabled)
-            {
-                return std::nullopt;
-            }
-            options.appContainer.enabled = true;
-            continue;
-        }
         if (name == L"--")
         {
             processArgumentsStarted = true;
@@ -177,10 +150,6 @@ std::optional<Options> ParseOptions(std::span<wchar_t*> arguments)
         {
             options.username = value;
         }
-        else if (name == L"--appcontainer-capability")
-        {
-            options.appContainer.capabilities.emplace_back(value);
-        }
         else if (name == L"--workspace")
         {
             options.workspace = value;
@@ -207,20 +176,13 @@ std::optional<Options> ParseOptions(std::span<wchar_t*> arguments)
         }
     }
 
-    // An interactive container shares the caller's logon SID and desktop; it gets no lease.
-    const bool interactiveContainer =
-        options.appContainer.enabled && options.sessionMode == SessionMode::Interactive;
     // The restricted token that protects the caller cannot also carry --restrict-access, and
     // starting containers under it is unsupported.
-    const bool restrictsCallerObjects =
-        options.shareLogonSid && !options.appContainer.enabled && !options.allowCallerAccess;
-    if (!IsValidAppContainerOptions(options.appContainer) ||
-        (options.allowCallerAccess && (!options.shareLogonSid || options.appContainer.enabled)) ||
+    const bool restrictsCallerObjects = options.shareLogonSid && !options.allowCallerAccess;
+    if ((options.allowCallerAccess && !options.shareLogonSid) ||
         (restrictsCallerObjects && (options.restrictAccess || options.allowContainerCreation)) ||
         (options.shareLogonSid && options.sessionMode != SessionMode::Interactive) ||
-        (options.appContainer.enabled && (options.lowIntegrity || options.restrictAccess)) ||
-        (interactiveContainer && options.allowContainerCreation) || options.username.empty() ||
-        options.username.find_first_of(L"\\/@") != std::wstring::npos)
+        options.username.empty() || options.username.find_first_of(L"\\/@") != std::wstring::npos)
     {
         return std::nullopt;
     }

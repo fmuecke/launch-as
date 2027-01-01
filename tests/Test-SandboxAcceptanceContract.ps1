@@ -120,14 +120,6 @@ foreach ($requiredText in @(
         throw "The interactive acceptance must assert the container-creation ACL lease: $requiredText"
     }
 }
-foreach ($requiredText in @(
-        "@('--appcontainer-experimental')",
-        "(Get-TargetValue 'tokenAppContainer') -ne 'true'",
-        '$targetLogonSid -ne $callerLogonSid')) {
-    if ($interactiveAcceptanceText -notmatch [regex]::Escape($requiredText)) {
-        throw "The interactive acceptance must assert the interactive container: $requiredText"
-    }
-}
 if ($logonHelperText -notmatch [regex]::Escape('OpenNamedObjectDirectory("AppContainerNamedObjects")')) {
     throw 'The logon helper must grant the caller AppContainerNamedObjects lease rights.'
 }

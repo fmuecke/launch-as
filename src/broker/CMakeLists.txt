@@ -3,8 +3,6 @@
 # Project: https://github.com/fmuecke/launch-as
 
 add_library(launch_as_broker_core STATIC
-    BrokerAppContainerScope.cpp
-    BrokerAppContainerScope.h
     BrokerAccountProvisioner.cpp
     BrokerAccountProvisioner.h
     BrokerApplication.cpp
@@ -30,6 +28,8 @@ add_library(launch_as_broker_core STATIC
     BrokerWorkspaceAccess.h
     BrokerWorkspaceCatalog.cpp
     BrokerWorkspaceCatalog.h
+    BrokerWorkspaceGrant.cpp
+    BrokerWorkspaceGrant.h
     BrokerReadScope.cpp
     BrokerReadScope.h
     BrokerPassword.cpp

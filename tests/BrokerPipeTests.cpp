@@ -461,14 +461,12 @@ class SessionServerThread final
     {
         DWORD error = ERROR_SUCCESS;
         DWORD targetExitCode = 0;
-        bool pending = true;
         if (!Expect(launch_as::broker::ParseLaunchExitResponse(
                         std::string_view(response.data(), bytesRead),
                         L"123e4567-e89b-12d3-a456-426614174000",
                         targetExitCode,
-                        &pending,
                         &error) &&
-                        targetExitCode == 37 && error == ERROR_WRITE_FAULT && !pending,
+                        targetExitCode == 37 && error == ERROR_WRITE_FAULT,
                 L"The restricted console reply lost the target exit status or cleanup error."))
         {
             return false;

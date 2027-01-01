@@ -16,7 +16,7 @@
 
 namespace launch_as::broker
 {
-// Read-scope restoration can overlap AppContainer preparation on a shared profile parent.
+// Read-scope changes can overlap workspace grants on a shared directory.
 inline std::mutex brokerReadScopeAclMutex;
 
 #ifdef LAUNCH_AS_TESTING

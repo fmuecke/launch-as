@@ -86,36 +86,12 @@ constexpr wchar_t InteractiveLeaseLogonSid[] = L"S-1-5-5-123-456";
 
 int wmain()
 {
-    for (const auto* fields :
-        {R"(,"appContainer":true)", R"(,"appContainer":true,"capabilities":[])"})
-    {
-        std::string text(ValidRequest);
-        text.insert(text.find_last_of('}'), fields);
-        launch_as::broker::BrokerRequest parsed;
-        if (!Expect(launch_as::broker::ParseBrokerRequest(text, parsed) ==
-                            launch_as::broker::ParseResult::Success &&
-                        parsed.appContainer.enabled && parsed.appContainer.capabilities.empty(),
-                L"Minimal AppContainer request failed."))
-            return 1;
-    }
-    for (const auto* fields :
-        {R"(,"capabilities":["internetClient"])",
-            R"(,"appContainer":true,"lowIntegrity":true)",
-            R"(,"appContainer":true,"restrictAccess":true)",
-            R"(,"appContainer":true,"capabilities":["internetClient","internetClient"])",
-            R"(,"appContainer":true,"capabilities":["bad capability"])",
-            R"(,"appContainer":true,"appContainer":false)"})
-    {
-        std::string text(ValidRequest);
-        text.insert(text.find_last_of('}'), fields);
-        launch_as::broker::BrokerRequest parsed;
-        if (!Expect(launch_as::broker::ParseBrokerRequest(text, parsed) ==
-                        launch_as::broker::ParseResult::InvalidRequest,
-                L"Invalid AppContainer request was accepted."))
-            return 1;
-    }
     launch_as::broker::BrokerRequest request;
-    for (const auto* retired : {",\"restrictReads\":true", ",\"restrictWrites\":false"})
+    for (const auto* retired :
+        {",\"restrictReads\":true",
+            ",\"restrictWrites\":false",
+            ",\"appContainer\":true",
+            ",\"capabilities\":[]"})
     {
         std::string invalid(ValidRequest);
         invalid.insert(invalid.rfind('}'), retired);
@@ -293,7 +269,6 @@ int wmain()
     for (const bool restrictAccess : {false, true})
     {
         std::string encoded;
-        const launch_as::AppContainerOptions container {.enabled = !restrictAccess};
         if (!Expect(!launch_as::broker::BuildConsoleLaunchRequest(
                         L"123e4567-e89b-12d3-a456-426614174000",
                         L"LaunchAsUser",
@@ -304,11 +279,8 @@ int wmain()
                         L"\\\\.\\pipe\\launch-as-scope-resize",
                         false,
                         encoded,
-                        restrictAccess,
-                        false,
-                        false,
-                        container),
-                L"A confined launch accepted a missing workspace."))
+                        restrictAccess),
+                L"A launch accepted a missing workspace."))
         {
             return 1;
         }
@@ -329,7 +301,6 @@ int wmain()
                         false,
                         false,
                         false,
-                        {},
                         allowContainerCreation) &&
                         launch_as::broker::ParseBrokerRequest(encoded, request) ==
                             launch_as::broker::ParseResult::Success &&
@@ -552,35 +523,27 @@ int wmain()
         return 1;
     }
 
-    const launch_as::AppContainerOptions interactiveContainer {
-        .enabled = true, .capabilities = {L"internetClient"}
-    };
-    for (const bool contained : {false, true})
-    {
-        std::string sharedRequest;
-        if (!Expect(launch_as::broker::BuildInteractiveLaunchRequest(
-                        L"123e4567-e89b-12d3-a456-426614174000",
-                        L"LaunchAsUser",
-                        scopeArguments,
-                        L"C:\\repo",
-                        L"\\\\.\\pipe\\launch-as-interactive-123e4567e89b12d3a456426614174000",
-                        InteractiveLeaseNonce,
-                        sharedRequest,
-                        false,
-                        false,
-                        false,
-                        contained ? interactiveContainer : launch_as::AppContainerOptions {},
-                        true) &&
-                        launch_as::broker::ParseBrokerRequest(sharedRequest, request) ==
-                            launch_as::broker::ParseResult::Success &&
-                        request.shareLogonSid && request.appContainer.enabled == contained &&
-                        request.RestrictsCallerObjects() == !contained,
-                L"Shared logon SID did not round-trip independently of AppContainer."))
-            return 1;
-    }
+    std::string sharedRequest;
+    if (!Expect(launch_as::broker::BuildInteractiveLaunchRequest(
+                    L"123e4567-e89b-12d3-a456-426614174000",
+                    L"LaunchAsUser",
+                    scopeArguments,
+                    L"C:\\repo",
+                    L"\\\\.\\pipe\\launch-as-interactive-123e4567e89b12d3a456426614174000",
+                    InteractiveLeaseNonce,
+                    sharedRequest,
+                    false,
+                    false,
+                    false,
+                    true) &&
+                    launch_as::broker::ParseBrokerRequest(sharedRequest, request) ==
+                        launch_as::broker::ParseResult::Success &&
+                    request.shareLogonSid && request.RestrictsCallerObjects(),
+            L"Shared logon SID did not round-trip."))
+        return 1;
     for (const bool restrictAccess : {false, true})
     {
-        const auto build = [&](bool share, bool allowCallerAccess, bool contained)
+        const auto build = [&](bool share, bool allowCallerAccess)
         {
             std::string built;
             return launch_as::broker::BuildInteractiveLaunchRequest(
@@ -594,26 +557,23 @@ int wmain()
                        restrictAccess,
                        false,
                        false,
-                       contained ? interactiveContainer : launch_as::AppContainerOptions {},
                        share,
                        allowCallerAccess)
                        ? built
                        : std::string();
         };
-        if (!Expect(launch_as::broker::ParseBrokerRequest(build(true, true, false), request) ==
+        if (!Expect(launch_as::broker::ParseBrokerRequest(build(true, true), request) ==
                             launch_as::broker::ParseResult::Success &&
                         request.allowCallerAccess && !request.RestrictsCallerObjects() &&
                         request.restrictAccess == restrictAccess,
                 L"Caller access did not round-trip.") ||
-            !Expect(build(false, true, false).empty() && build(true, true, true).empty() &&
-                        build(true, false, false).empty() == restrictAccess,
+            !Expect(build(false, true).empty() && build(true, false).empty() == restrictAccess,
                 L"An invalid shared logon SID combination was encoded."))
             return 1;
     }
     for (const auto* fields :
         {R"(,"allowCallerAccess":true)",
             R"(,"shareLogonSid":false,"allowCallerAccess":true)",
-            R"(,"shareLogonSid":true,"allowCallerAccess":true,"appContainer":true)",
             R"(,"shareLogonSid":true,"restrictAccess":true)",
             R"(,"shareLogonSid":true,"allowCallerAccess":1)",
             R"(,"shareLogonSid":true,"allowCallerAccess":true,"allowCallerAccess":true)"})
@@ -657,41 +617,6 @@ int wmain()
                     !request.shareLogonSid,
             L"Interactive launch must not share the logon SID by default."))
         return 1;
-    std::string encodedContainer;
-    if (!Expect(launch_as::broker::BuildInteractiveLaunchRequest(
-                    L"123e4567-e89b-12d3-a456-426614174000",
-                    L"LaunchAsUser",
-                    scopeArguments,
-                    L"C:\\repo",
-                    L"\\\\.\\pipe\\launch-as-interactive-123e4567e89b12d3a456426614174000",
-                    InteractiveLeaseNonce,
-                    encodedContainer,
-                    false,
-                    false,
-                    false,
-                    interactiveContainer) &&
-                    launch_as::broker::ParseBrokerRequest(encodedContainer, request) ==
-                        launch_as::broker::ParseResult::Success &&
-                    request.operation == launch_as::broker::RequestOperation::InteractiveLaunch &&
-                    request.appContainer.enabled &&
-                    request.appContainer.capabilities == interactiveContainer.capabilities,
-            L"Interactive AppContainer request did not round-trip.") ||
-        !Expect(!launch_as::broker::BuildInteractiveLaunchRequest(
-                    L"123e4567-e89b-12d3-a456-426614174000",
-                    L"LaunchAsUser",
-                    scopeArguments,
-                    L"C:\\repo",
-                    L"\\\\.\\pipe\\launch-as-interactive-123e4567e89b12d3a456426614174000",
-                    InteractiveLeaseNonce,
-                    encodedContainer,
-                    false,
-                    true,
-                    false,
-                    interactiveContainer),
-            L"Interactive AppContainer combined with Low integrity was built."))
-    {
-        return 1;
-    }
     std::string interactiveAllowCreation(InteractiveRequest);
     interactiveAllowCreation.insert(
         interactiveAllowCreation.find("\"interactive\""), "\"allowContainerCreation\":true,");
@@ -759,28 +684,23 @@ int wmain()
     }
     constexpr std::wstring_view workspaceDetail = L"Folder 'C:\\my workspace' grants DELETE.";
     constexpr std::wstring_view requestId = L"123e4567-e89b-12d3-a456-426614174000";
-    for (const bool pending : {false, true})
+    DWORD completedExitCode = 0;
+    DWORD cleanupError = ERROR_SUCCESS;
+    if (!Expect(launch_as::broker::ParseLaunchExitResponse(
+                    launch_as::broker::BuildLaunchExitResponse(requestId, 17, ERROR_WRITE_FAULT),
+                    requestId,
+                    completedExitCode,
+                    &cleanupError) &&
+                    completedExitCode == 17 && cleanupError == ERROR_WRITE_FAULT,
+            L"Console completion did not preserve the exit code and cleanup error.") ||
+        !Expect(
+            launch_as::broker::ParseInteractiveCompletionResponse(
+                launch_as::broker::BuildSuccessResponse(requestId, "completed"), requestId) &&
+                !launch_as::broker::ParseInteractiveCompletionResponse(
+                    launch_as::broker::BuildSuccessResponse(requestId, "registered"), requestId),
+            L"Interactive completion accepted an unexpected reason."))
     {
-        bool parsedPending = !pending;
-        bool interactivePending = !pending;
-        DWORD exitCode = 0;
-        if (!Expect(launch_as::broker::ParseLaunchExitResponse(
-                        launch_as::broker::BuildLaunchExitResponse(requestId, 17, pending),
-                        requestId,
-                        exitCode,
-                        &parsedPending) &&
-                        exitCode == 17 && parsedPending == pending,
-                L"Console completion did not preserve the exit code and cleanup state.") ||
-            !Expect(launch_as::broker::ParseInteractiveCompletionResponse(
-                        launch_as::broker::BuildSuccessResponse(
-                            requestId, pending ? "completed_cleanup_pending" : "completed"),
-                        requestId,
-                        &interactivePending) &&
-                        interactivePending == pending,
-                L"Interactive completion did not preserve the cleanup state."))
-        {
-            return 1;
-        }
+        return 1;
     }
     const auto workspaceError = launch_as::broker::BuildErrorResponse(
         requestId, "workspace_acl", ERROR_INVALID_ACL, workspaceDetail);
@@ -835,10 +755,6 @@ int wmain()
         "\"status\":\"ok\",\"processId\":456,\"reasonCode\":\"launched\","
         "\"win32Error\":0,\"unexpected\":true}";
     DWORD processId = 0;
-    constexpr std::wstring_view packageSid = L"S-1-15-2-123-456-789";
-    const std::string containerResponse = launch_as::broker::BuildLaunchSuccessResponse(
-        L"123e4567-e89b-12d3-a456-426614174000", 456, packageSid);
-    std::wstring parsedPackageSid;
     const std::string exitResponse =
         launch_as::broker::BuildLaunchExitResponse(L"123e4567-e89b-12d3-a456-426614174000", 37);
     DWORD exitCode = 0;
@@ -860,18 +776,6 @@ int wmain()
                               processId) &&
                               processId == 0,
                        L"Launch success response accepted an unexpected field.") &&
-                   Expect(launch_as::broker::ParseLaunchSuccessResponse(containerResponse,
-                              L"123e4567-e89b-12d3-a456-426614174000",
-                              processId,
-                              &parsedPackageSid) &&
-                              processId == 456 && parsedPackageSid == packageSid,
-                       L"Interactive AppContainer response lost the package SID.") &&
-                   Expect(!launch_as::broker::ParseLaunchSuccessResponse(launchResponse,
-                              L"123e4567-e89b-12d3-a456-426614174000",
-                              processId,
-                              &parsedPackageSid) &&
-                              processId == 0 && parsedPackageSid.empty(),
-                       L"Interactive AppContainer response must include the package SID.") &&
                    Expect(
                        exitResponse ==
                            "{\"version\":1,\"requestId\":\"123e4567-e89b-12d3-a456-426614174000\","

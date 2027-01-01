@@ -18,13 +18,7 @@ param(
 
     [Parameter(Mandatory)]
     [ValidateNotNullOrEmpty()]
-    [string] $ReportRoot,
-
-    # Runs only the interactive AppContainer case.
-    [Parameter()]
-    [switch] $AppContainer,
-
-    [string] $AppContainerWorkspace
+    [string] $ReportRoot
 )
 
 Set-StrictMode -Version Latest
@@ -76,12 +70,10 @@ $callerEventAcl.AddAccessRule([Security.AccessControl.EventWaitHandleAccessRule]
 $callerEvent.SetAccessControl($callerEventAcl)
 
 # Launches the target on the caller desktop and asserts placement, identity and isolation.
-# An AppContainer target shares the caller's logon SID for theming; the container must still
-# deny the controlled caller event.
 function Invoke-InteractiveTarget(
-    [string] $Name, [string[]] $LauncherOptions, [bool] $Container, [bool] $SharedLogonSid = $false,
+    [string] $Name, [string[]] $LauncherOptions, [bool] $SharedLogonSid = $false,
     [string[]] $ConflictingOptions = @()) {
-    $workspace = if ($Container) { $AppContainerWorkspace } else { $reportDirectory }
+    $workspace = $reportDirectory
     if ($LauncherOptions -contains '--low-integrity') {
         # Labelling the workspace Low needs full control, unlike the shared report directory.
         $workspace = Join-Path $reportDirectory "$Name-workspace"
@@ -147,8 +139,7 @@ function Invoke-InteractiveTarget(
         (Get-TargetValue 'callerProcessTerminateError') -ne $expectedCallerProcessError) {
         throw "The $Name interactive target has unexpected caller-process access.`n$targetReport"
     }
-    # AppContainer tokens are Low too.
-    $expectedIntegrityRid = if ($Container -or $LauncherOptions -contains '--low-integrity') { '4096' } else { '8192' }
+    $expectedIntegrityRid = if ($LauncherOptions -contains '--low-integrity') { '4096' } else { '8192' }
     if ((Get-TargetValue 'tokenIntegrityRid') -ne $expectedIntegrityRid) {
         throw "The $Name interactive target does not have integrity $expectedIntegrityRid.`n$targetReport"
     }
@@ -158,18 +149,9 @@ function Invoke-InteractiveTarget(
         throw "The installed $Name interactive target was not placed on the caller desktop.`n$targetReport"
     }
     $targetLogonSid = Get-TargetValue 'tokenLogonSid'
-    if ($Container) {
-        # Theming needs the desktop owner's logon SID; this synthetic caller is not the owner,
-        # so windowThemed is reported only. The denied caller event above proves confinement.
-        if ((Get-TargetValue 'tokenAppContainer') -ne 'true' -or
-            $targetLogonSid -ne $callerLogonSid) {
-            throw "The installed interactive container was not confined and sharing the caller logon SID.`n$targetReport"
-        }
-    }
-    elseif ($SharedLogonSid) {
-        if ($targetLogonSid -ne $callerLogonSid -or
-            (Get-TargetValue 'tokenAppContainer') -ne 'false') {
-            throw "The shared-SID target must share the caller logon SID without becoming an AppContainer.`n$targetReport"
+    if ($SharedLogonSid) {
+        if ($targetLogonSid -ne $callerLogonSid) {
+            throw "The shared-SID target must share the caller logon SID.`n$targetReport"
         }
         $warned = [string](Get-Content -LiteralPath $stderrPath -Raw) -match
             'Warning: --allow-caller-access exposes caller processes and named objects'
@@ -178,8 +160,7 @@ function Invoke-InteractiveTarget(
         }
     }
     elseif ($targetLogonSid -notmatch '^S-1-5-5-\d+-\d+$' -or
-        $targetLogonSid -eq $callerLogonSid -or
-        (Get-TargetValue 'tokenAppContainer') -ne 'false') {
+        $targetLogonSid -eq $callerLogonSid) {
         throw "The installed interactive target did not use an independent logon SID.`n$targetReport"
     }
     $visibleWindow = Get-Process | Where-Object { $_.MainWindowTitle -eq $windowTitle }
@@ -216,18 +197,6 @@ function Invoke-InteractiveTarget(
     if ($launcherExitCode -ne 0) {
         throw "The $Name interactive launcher returned exit code $launcherExitCode."
     }
-    if ($Container) {
-        $stdout = Get-Content -LiteralPath $stdoutPath -Raw
-        if ($stdout -notmatch '(?m)^AppContainer SID: (S-1-15-2-(?:\d+-)*\d+)\s*$') {
-            throw 'The launcher did not report the interactive AppContainer SID.'
-        }
-        $containerSid = $Matches[1]
-        foreach ($path in @($workspace, $reportPath)) {
-            if ((Get-Acl -LiteralPath $path).Sddl.Contains($containerSid)) {
-                throw "Interactive workspace path still grants ${containerSid}: $path"
-            }
-        }
-    }
 }
 
 try {
@@ -240,16 +209,6 @@ try {
     }
     if ($callerProcess.HasExited -or -not (Test-Path -LiteralPath $callerProcessReadyPath)) {
         throw 'The controlled caller process did not start.'
-    }
-    if ($AppContainer) {
-        $profilesParent = Split-Path -Parent $env:PUBLIC
-        $profilesParentAcl = (Get-Acl -LiteralPath $profilesParent).Sddl
-        Invoke-InteractiveTarget -Name 'appcontainer' -LauncherOptions @('--appcontainer-experimental') -Container $true
-        if ((Get-Acl -LiteralPath $profilesParent).Sddl -ne $profilesParentAcl) {
-            throw 'The interactive job left a profile-parent traversal grant.'
-        }
-        Write-Host 'Installed interactive AppContainer launch passed: AppContainer token, shared caller logon SID, and denied caller event.'
-        return
     }
     foreach ($aclLeaseRun in @(
             @{ Path = $aclLeaseReportPath; Arguments = @(); Container = 'false' },
@@ -283,11 +242,11 @@ try {
         }
     }
 
-    Invoke-InteractiveTarget -Name 'shared-desktop' -LauncherOptions @() -Container $false
+    Invoke-InteractiveTarget -Name 'shared-desktop' -LauncherOptions @()
     Write-Host 'Installed interactive launch passed: caller session, WinSta0\Default, independent logon SID, visible window, and lease release.'
-    Invoke-InteractiveTarget -Name 'shared-logon-sid' -LauncherOptions @('--share-logon-sid') -Container $false -SharedLogonSid $true -ConflictingOptions @('--share-logon-sid', '--allow-caller-access')
-    Invoke-InteractiveTarget -Name 'shared-logon-sid-low' -LauncherOptions @('--share-logon-sid', '--low-integrity') -Container $false -SharedLogonSid $true
-    Invoke-InteractiveTarget -Name 'shared-logon-sid-caller-access' -LauncherOptions @('--share-logon-sid', '--allow-caller-access', '--allow-container-creation') -Container $false -SharedLogonSid $true -ConflictingOptions @('--share-logon-sid')
+    Invoke-InteractiveTarget -Name 'shared-logon-sid' -LauncherOptions @('--share-logon-sid') -SharedLogonSid $true -ConflictingOptions @('--share-logon-sid', '--allow-caller-access')
+    Invoke-InteractiveTarget -Name 'shared-logon-sid-low' -LauncherOptions @('--share-logon-sid', '--low-integrity') -SharedLogonSid $true
+    Invoke-InteractiveTarget -Name 'shared-logon-sid-caller-access' -LauncherOptions @('--share-logon-sid', '--allow-caller-access', '--allow-container-creation') -SharedLogonSid $true -ConflictingOptions @('--share-logon-sid')
     Write-Host 'Installed shared-logon-SID launch passed: shared identity, denied caller event and process, explicit caller access with its warning, and mixed-session rejection.'
 }
 finally {

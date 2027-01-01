@@ -291,24 +291,19 @@ struct ConsoleExitResult
         hasTargetResult = child.ReadPseudoConsoleHostResult(targetExitCode, diagnostics);
     }
 
-    std::string Response(std::wstring_view requestId, DWORD finishError)
+    std::string Response(std::wstring_view requestId, DWORD finishError) const
     {
-        const bool cleanupPending = finishError == ERROR_IO_PENDING;
         if (hasTargetResult)
         {
-            return BuildLaunchExitResponse(requestId, targetExitCode, cleanupPending, finishError);
+            return BuildLaunchExitResponse(requestId, targetExitCode, finishError);
         }
-        if (finishError != ERROR_SUCCESS && !cleanupPending)
+        if (finishError != ERROR_SUCCESS)
         {
             return BuildErrorResponse(requestId, "session_teardown_failed", finishError);
         }
         if (queryError != ERROR_SUCCESS)
         {
             return BuildErrorResponse(requestId, "exit_code_failed", queryError);
-        }
-        if (cleanupPending)
-        {
-            diagnostics += L"\nAppContainer filesystem cleanup continues in the broker.";
         }
         return BuildLaunchHostFailureResponse(requestId, hostExitCode, diagnostics);
     }
@@ -388,8 +383,7 @@ void ServeControlPipeRequest(HANDLE pipe, HANDLE stopEvent,
             if (launchError == ERROR_SUCCESS && child)
             {
                 sessionStarted = true;
-                response = BuildLaunchSuccessResponse(
-                    request.requestId, child.processId(), session.appContainerSid);
+                response = BuildLaunchSuccessResponse(request.requestId, child.processId());
             }
             else
             {
@@ -430,21 +424,18 @@ void ServeControlPipeRequest(HANDLE pipe, HANDLE stopEvent,
     }
     const DWORD finishError = FinishBrokerSession(
         sessionFinishedHandler, sessionFinishedContext, request, session, sessionStarted, true);
-    const bool cleanupPending = finishError == ERROR_IO_PENDING;
-    const bool finished = finishError == ERROR_SUCCESS || cleanupPending;
     // Console callers can change workspace access as soon as the session is released.
     if (consoleExit)
     {
         waitForControlClose =
             WriteResponse(pipe, stopEvent, consoleExit->Response(request.requestId, finishError));
     }
-    else if (interactiveTreeExited && (request.shareLogonSid || request.appContainer.enabled))
+    else if (interactiveTreeExited && request.shareLogonSid)
     {
         waitForControlClose = WriteResponse(pipe,
             stopEvent,
-            finished
-                ? BuildSuccessResponse(
-                      request.requestId, cleanupPending ? "completed_cleanup_pending" : "completed")
+            finishError == ERROR_SUCCESS
+                ? BuildSuccessResponse(request.requestId, "completed")
                 : BuildErrorResponse(request.requestId, "session_teardown_failed", finishError));
     }
     if (waitForControlClose)

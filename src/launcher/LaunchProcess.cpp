@@ -46,7 +46,7 @@ bool PrintWorkspaceRejection(
                    << FormatWindowsError(error) << L"\n";
         return true;
     }
-    if (!options.restrictAccess && !options.appContainer.enabled)
+    if (!options.restrictAccess)
     {
         return false;
     }
@@ -83,8 +83,7 @@ void ReportInteractiveLaunchError(DWORD launchError, std::wstring_view workspace
     }
 }
 
-// Shared-SID targets need no desktop lease. Without an AppContainer the broker restricts the
-// token unless --allow-caller-access opts out. The broker acknowledges completion after session
+// Shared-SID targets need no desktop lease. The broker restricts the token unless --allow-caller-access opts out. The broker acknowledges completion after session
 // teardown.
 ExitCode RunBrokerSharedLogonSid(const AccountIdentity& account, const Options& options,
     std::span<const std::wstring> arguments, const std::filesystem::path& workspace,
@@ -105,13 +104,12 @@ ExitCode RunBrokerSharedLogonSid(const AccountIdentity& account, const Options& 
     {
         std::wcerr << L"Warning: --allow-caller-access exposes caller processes and named objects, "
                       L"including memory reads and termination where their ACLs allow. "
-                      L"Confine untrusted workloads separately (AppContainer or validated MXC); "
+                      L"Confine untrusted workloads separately (validated MXC); "
                       L"--restrict-access and --low-integrity do not restore this separation.\n";
     }
 
     BrokerControlConnection connection;
     DWORD processId = 0;
-    std::wstring appContainerSid;
     std::wstring workspaceError;
     const DWORD launchError = LaunchBrokerInteractive(account.username,
         arguments,
@@ -123,9 +121,7 @@ ExitCode RunBrokerSharedLogonSid(const AccountIdentity& account, const Options& 
         options.restrictAccess,
         options.lowIntegrity,
         options.log,
-        options.appContainer,
         options.shareLogonSid,
-        &appContainerSid,
         options.allowCallerAccess,
         &workspaceError);
     if (launchError != ERROR_SUCCESS)
@@ -133,14 +129,9 @@ ExitCode RunBrokerSharedLogonSid(const AccountIdentity& account, const Options& 
         ReportInteractiveLaunchError(launchError, workspace.native(), options, workspaceError);
         return ExitFailure;
     }
-    const auto* sessionKind = options.appContainer.enabled ? L"Interactive AppContainer"
-                                                           : L"Interactive shared-logon-SID";
-    std::wcout << sessionKind << L" session as " << account.qualifiedUsername << L" (PID "
-               << processId << L") started; theming and window borders are best effort.\n";
-    if (!appContainerSid.empty())
-    {
-        std::wcout << L"AppContainer SID: " << appContainerSid << L"\n";
-    }
+    std::wcout << L"Interactive shared-logon-SID session as " << account.qualifiedUsername
+               << L" (PID " << processId
+               << L") started; theming and window borders are best effort.\n";
     std::wcout.flush();
     DWORD waitError = ERROR_SUCCESS;
     {
@@ -162,8 +153,8 @@ ExitCode RunBrokerSharedLogonSid(const AccountIdentity& account, const Options& 
                    << FormatWindowsError(waitError) << L"\n";
         return ExitFailure;
     }
-    std::wcout << sessionKind << L" session as " << account.qualifiedUsername << L" (PID "
-               << processId << L") ended.\n";
+    std::wcout << L"Interactive shared-logon-SID session as " << account.qualifiedUsername
+               << L" (PID " << processId << L") ended.\n";
     return ExitSuccess;
 }
 
@@ -243,9 +234,9 @@ bool ValidateRunPaths(const Options& options)
                    << options.executablePath.c_str() << L"\n";
         return false;
     }
-    if (options.workspace.empty() && (options.restrictAccess || options.appContainer.enabled))
+    if (options.workspace.empty() && options.restrictAccess)
     {
-        std::wcerr << L"Specify --workspace for restricted and AppContainer launches.\n";
+        std::wcerr << L"Specify --workspace for restricted launches.\n";
         return false;
     }
     if (!options.workspace.empty())
@@ -303,7 +294,6 @@ ExitCode RunBrokerConsole(const AccountIdentity& account, const Options& options
         options.restrictAccess,
         options.lowIntegrity,
         options.log,
-        options.appContainer,
         options.allowContainerCreation,
         &workspaceError);
     if (launchError != ERROR_SUCCESS)
@@ -409,7 +399,7 @@ ExitCode RunBrokerInteractive(const AccountIdentity& account, const Options& opt
         }
     }
     const std::wstring pipeName = L"\\\\.\\pipe\\launch-as-interactive-" + pipeSuffix;
-    if (options.appContainer.enabled || options.shareLogonSid)
+    if (options.shareLogonSid)
     {
         return RunBrokerSharedLogonSid(account, options, arguments, workspace, pipeName, nonce);
     }
@@ -448,9 +438,7 @@ ExitCode RunBrokerInteractive(const AccountIdentity& account, const Options& opt
                 options.restrictAccess,
                 options.lowIntegrity,
                 options.log,
-                {},
                 false,
-                nullptr,
                 false,
                 &workspaceError);
             SetEvent(launchCompleted.get());

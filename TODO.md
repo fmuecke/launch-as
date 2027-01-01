@@ -1,9 +1,10 @@
 - [ ] Add a `quiet` or `verbose` switch that controls the broker messages for starting & stopping
 - [ ] verbose mode could also print some more info like (t.b.d.)
-- [ ] Discuss how to separate AppContainer capability configuration from execution, including loopback exemptions.
 - [ ] Discuss MXC's lifecycle as a reference: provision the account, start/stop the session, then deprovision the account and clean up.
 - [ ] Decide whether unconfirmed session teardown needs an upper bound. The worker retries forever and
   keeps its session slot, which can also block service stop (see `THREAT_MODEL.md`, G5).
+- [ ] Stop `workspace revoke` cleanup when the service shuts down. The walk has no time limit, so a very
+  large workspace can delay shutdown. Keep the cleanup marker and record so a later revoke can finish.
 - [ ] Fix the no-op CTest filter in `build.ps1`: it excludes `elevated|interactive`, but no test has either label.
 
 

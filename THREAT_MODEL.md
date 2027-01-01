@@ -38,8 +38,8 @@ delete path components or change their ACLs. Workspace contents can remain writa
 deletable. The replacement check protects directory names against rename and deletion.
 A writable workspace can still permit in-place reparse changes. The broker opens workspace
 components without following reparse points for validation and filesystem preparation.
-Both `--restrict-access` and AppContainer reject workspaces at or below the managed user's profile.
-Both require an explicit workspace path with a valid ACL. Only the authenticated elevated
+`--restrict-access` rejects workspaces at or below the managed user's profile.
+It requires an explicit workspace path with a valid ACL. Only the authenticated elevated
 administrator can provision or revoke a workspace grant. SYSTEM applies durable root grants
 directly to the managed account SID and propagates their inheritance on checked descendant handles.
 Revocation requires the account's broker sessions to finish. The broker tracks sessions by SID
@@ -53,40 +53,14 @@ account grants. An identical inherited entry carried in from outside the tree ca
 when the workspace's inheritance is revoked.
 The independent `--low-integrity` flag lowers integrity to Low. Both flags can be combined.
 
-In console mode, `--appcontainer-experimental` instead applies Windows AppContainer security capabilities to
-the command created by the terminal host. Descendants inherit confinement. The terminal host
-remains outside the container. In interactive mode the broker confines the target itself, and
-the token carries the caller's logon SID so the Themes service serves it. The AppContainer
-check, not an independent logon SID, then separates the target from the caller's processes and
-session objects; objects that also grant all application packages remain reachable. The broker
-terminates a target that is not an AppContainer in the caller's session, and takes no desktop
-lease. The default capability list is empty; explicit capabilities
-expand access, and network capabilities can authorize DNS-service requests. It cannot combine
-with the other token restriction flags. The broker leases inheritable Modify access on the
-managed profile and selected workspace roots, plus non-inheriting traverse and read-attributes
-access on the profile's parent. Each grant is shared by directory and package SID and released
-after the last job using it exits. The AppContainer profile persists and is keyed by account,
-workspace path and resolved capabilities. Explicit inheritable Medium labels can still block
-new-file creation. Existing Windows AppContainer grants remain effective.
-Preparation verifies the managed account's read/write/execute access on the registered
-workspace handle before changing its ACL. The broker checks the path against that
-directory identity without following reparse points before and after suspended process creation.
-The SYSTEM broker updates each descendant on a handle opened relative to its pinned parent.
-It skips reparse points, multiply linked files, and protected child ACLs. Each update adds or
-removes the package ACE on that object and preserves existing denies. Setup limits the
-walk's size and duration. Cleanup traverses deeper trees in bounded batches, with ACL
-edits locked one object at a time. The broker repeats cleanup if names change during the walk
-and defers remaining batches when teardown reaches its budget or another operation holds the ACL
-lock. New children inherit normally. Objects
-can retain grants if they leave the tree, acquire another hard link, or become protected.
-Objects moved into the tree during the lease can lose matching independently inherited package
-grants. Abrupt broker termination can leave grants behind.
-External WFP policy and separately prepared loopback exemptions remain the
-network boundary. A reachable service resolving attacker-controlled names on behalf of the
-workload can still provide an exfiltration path. Never run unrelated unconfined programs as the
-managed account.
-Interactive `--share-logon-sid` explicitly opts out of the independent-logon-SID separation even
-without an AppContainer. It enables native theming and best-effort orange borders, and requires
+The launcher does not confine the workload itself. Use a separately validated MXC (wxc-exec)
+configuration for confinement, and an external WFP policy for the network boundary. A reachable
+service resolving attacker-controlled names on behalf of the workload can still provide an
+exfiltration path. An MXC policy file, or a launch script, that the managed account or the container
+can write is not a boundary: the workload can change it before the next launch. Never run unrelated
+unconfined programs as the managed account.
+Interactive `--share-logon-sid` explicitly opts out of the independent-logon-SID separation.
+It enables native theming and best-effort orange borders, and requires
 interactive mode. The broker derives the shared SID from the authenticated caller and validates
 the child's SID and session before resume. Shared-SID launches take no desktop/directory lease.
 By default the broker gives the child a fully restricted token whose restricting SIDs omit the
@@ -106,11 +80,11 @@ The explicit `--allow-caller-access` opt-out removes this token.
 Without separate confinement, caller-SID ACL grants can allow caller-process memory reads,
 termination and named-object read/write access, as demonstrated by the theming probes.
 Neither `--restrict-access` nor `--low-integrity` restores this separation. Deployments must mitigate
-it separately for untrusted workloads, such as with an AppContainer or a workload-validated MXC
+it separately for untrusted workloads, such as with a workload-validated MXC
 configuration. `--allow-container-creation` does not itself confine anything; the initial process
 and any unconfined children retain this access even if a descendant later enters a container.
-The launcher does not establish or verify MXC confinement. An explicit `--share-logon-sid` alongside
-interactive AppContainer mode does not relax the broker's AppContainer validation.
+The launcher does not establish or verify MXC confinement. `wxc-exec` itself runs outside the
+container and keeps this access.
 
 Access restriction also adds temporary account-SID denies on existing
 excluded base folders of mounted local volumes. Individual file DACLs are never changed,
@@ -334,7 +308,8 @@ The temporary, non-inheriting logon-SID ACEs grant this tested compatibility set
 | `Default` desktop | `0x000200CF` | `READ_CONTROL`, `DESKTOP_CREATEMENU`, `DESKTOP_CREATEWINDOW`, `DESKTOP_ENUMERATE`, `DESKTOP_HOOKCONTROL`, `DESKTOP_READOBJECTS`, `DESKTOP_WRITEOBJECTS` |
 | `\Sessions\<caller-session>\BaseNamedObjects` | `0x0000000F` | `DIRECTORY_QUERY`, `DIRECTORY_TRAVERSE`, `DIRECTORY_CREATE_OBJECT`, `DIRECTORY_CREATE_SUBDIRECTORY` |
 
-`--allow-container-creation` changes the interactive lease:
+`--allow-container-creation` changes the interactive lease. It has no effect with `--share-logon-sid`,
+which takes no lease:
 
 | Object | Mask | Granted rights |
 | --- | --- | --- |
@@ -361,9 +336,6 @@ target it adds these ACEs:
 | --- | --- | --- | --- |
 | Console window station | `S-1-15-2-2` | `0x00020023` | `READ_CONTROL`, `WINSTA_ENUMDESKTOPS`, `WINSTA_READATTRIBUTES`, `WINSTA_ACCESSGLOBALATOMS` |
 | Its `Default` desktop | `S-1-15-2-2` | `0x00020081` | `READ_CONTROL`, `DESKTOP_READOBJECTS`, `DESKTOP_WRITEOBJECTS` |
-
-`--appcontainer-experimental` grants its own container SID the same window-station and desktop
-masks; it previously granted only `DESKTOP_READOBJECTS` on the desktop.
 
 `S-1-15-2-2` (all restricted application packages) also matches least-privilege containers. On
 2026-11-11 a fresh Sandbox measured these masks with PowerShell inside wxc-exec. Desktop masks

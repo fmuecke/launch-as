@@ -191,12 +191,6 @@ try {
     if ($LASTEXITCODE -ne 0) {
         throw "Granting the Sandbox target access to $workDirectory failed."
     }
-    # Interactive AppContainer targets run the probe from here, as installed apps under
-    # Program Files are readable by all application packages.
-    & icacls.exe $workDirectory /grant '*S-1-15-2-1:(OI)(CI)RX' | Out-Null
-    if ($LASTEXITCODE -ne 0) {
-        throw "Granting AppContainer targets access to $workDirectory failed."
-    }
 
     Stop-Service -Name 'launch-as-broker' -ErrorAction Stop
 

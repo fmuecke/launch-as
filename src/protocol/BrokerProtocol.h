@@ -4,8 +4,6 @@
 
 #pragma once
 
-#include "AppContainerOptions.h"
-
 #include <Windows.h>
 #include <array>
 #include <span>
@@ -78,7 +76,6 @@ struct BrokerRequest
     bool shareLogonSid = false;
     // With shareLogonSid only: skip the restricting SIDs that protect the caller's objects.
     bool allowCallerAccess = false;
-    AppContainerOptions appContainer;
     std::vector<std::wstring> arguments;
     std::wstring workingDirectory;
     ConsoleRequest console;
@@ -86,7 +83,7 @@ struct BrokerRequest
 
     [[nodiscard]] bool RestrictsCallerObjects() const noexcept
     {
-        return shareLogonSid && !appContainer.enabled && !allowCallerAccess;
+        return shareLogonSid && !allowCallerAccess;
     }
 };
 
@@ -129,13 +126,12 @@ enum class ParseResult
     std::wstring_view workingDirectory, std::wstring_view pipeIn, std::wstring_view pipeOut,
     std::wstring_view pipeResize, bool inheritCursor, std::string& request,
     bool restrictAccess = false, bool lowIntegrity = false, bool log = false,
-    const AppContainerOptions& appContainer = {}, bool allowContainerCreation = false);
+    bool allowContainerCreation = false);
 [[nodiscard]] bool BuildInteractiveLaunchRequest(std::wstring_view requestId,
     std::wstring_view profileId, std::span<const std::wstring> arguments,
     std::wstring_view workingDirectory, std::wstring_view leasePipe, std::wstring_view nonce,
     std::string& request, bool restrictAccess = false, bool lowIntegrity = false, bool log = false,
-    const AppContainerOptions& appContainer = {}, bool shareLogonSid = false,
-    bool allowCallerAccess = false);
+    bool shareLogonSid = false, bool allowCallerAccess = false);
 [[nodiscard]] std::string BuildErrorResponse(std::wstring_view requestId,
     std::string_view reasonCode, DWORD win32Error, std::wstring_view detail = {});
 [[nodiscard]] std::string BuildSuccessResponse(
@@ -146,16 +142,15 @@ enum class ParseResult
     std::string_view response, std::wstring_view requestId, std::vector<std::wstring>& accounts);
 [[nodiscard]] bool ParseErrorResponse(std::string_view response, std::wstring_view requestId,
     DWORD& win32Error, std::wstring* reasonCode = nullptr);
-[[nodiscard]] std::string BuildLaunchSuccessResponse(
-    std::wstring_view requestId, DWORD processId, std::wstring_view appContainerSid = {});
-[[nodiscard]] bool ParseLaunchSuccessResponse(std::string_view response,
-    std::wstring_view requestId, DWORD& processId, std::wstring* appContainerSid = nullptr);
+[[nodiscard]] std::string BuildLaunchSuccessResponse(std::wstring_view requestId, DWORD processId);
+[[nodiscard]] bool ParseLaunchSuccessResponse(
+    std::string_view response, std::wstring_view requestId, DWORD& processId);
 [[nodiscard]] bool ParseInteractiveCompletionResponse(
-    std::string_view response, std::wstring_view requestId, bool* cleanupPending = nullptr);
-[[nodiscard]] std::string BuildLaunchExitResponse(std::wstring_view requestId, DWORD exitCode,
-    bool cleanupPending = false, DWORD cleanupError = ERROR_SUCCESS);
+    std::string_view response, std::wstring_view requestId);
+[[nodiscard]] std::string BuildLaunchExitResponse(
+    std::wstring_view requestId, DWORD exitCode, DWORD cleanupError = ERROR_SUCCESS);
 [[nodiscard]] bool ParseLaunchExitResponse(std::string_view response, std::wstring_view requestId,
-    DWORD& exitCode, bool* cleanupPending = nullptr, DWORD* cleanupError = nullptr);
+    DWORD& exitCode, DWORD* cleanupError = nullptr);
 [[nodiscard]] std::string BuildLaunchHostFailureResponse(
     std::wstring_view requestId, DWORD hostExitCode, std::wstring_view diagnostics);
 [[nodiscard]] bool ParseLaunchHostFailureResponse(std::string_view response,

@@ -43,11 +43,6 @@ bool ParsePseudoConsoleHostInvocation(
         separatorIndex < arguments.size() && std::wstring_view(arguments[separatorIndex]) != L"--";)
     {
         const std::wstring_view name(arguments[separatorIndex++]);
-        if (name == L"--appcontainer-experimental" && !invocation.appContainer.enabled)
-        {
-            invocation.appContainer.enabled = true;
-            continue;
-        }
         if (name == L"--allow-container-creation" && !invocation.allowContainerCreation)
         {
             invocation.allowContainerCreation = true;
@@ -62,11 +57,7 @@ bool ParsePseudoConsoleHostInvocation(
         {
             return false;
         }
-        if (name == L"--appcontainer-capability")
-        {
-            invocation.appContainer.capabilities.emplace_back(value);
-        }
-        else if (name == PipeInArgument && invocation.pipeIn.empty())
+        if (name == PipeInArgument && invocation.pipeIn.empty())
         {
             invocation.pipeIn = value;
         }
@@ -94,8 +85,8 @@ bool ParsePseudoConsoleHostInvocation(
     {
         invocation.processArguments.emplace_back(arguments[index]);
     }
-    return IsValidAppContainerOptions(invocation.appContainer) && !invocation.pipeIn.empty() &&
-           !invocation.pipeOut.empty() && !invocation.pipeResize.empty();
+    return !invocation.pipeIn.empty() && !invocation.pipeOut.empty() &&
+           !invocation.pipeResize.empty();
 }
 
 } // namespace launch_as

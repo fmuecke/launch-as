@@ -57,8 +57,7 @@ int wmain()
         L"--",
         L"C:\\Windows\\System32\\cmd.exe"
     });
-    if (!Expect(sharedLogon && sharedLogon->shareLogonSid && !sharedLogon->allowCallerAccess &&
-                    !sharedLogon->appContainer.enabled,
+    if (!Expect(sharedLogon && sharedLogon->shareLogonSid && !sharedLogon->allowCallerAccess,
             L"Shared logon SID must not allow caller access by default."))
         return 1;
     for (const auto* companion :
@@ -96,23 +95,20 @@ int wmain()
                 L"A flag that conflicts with the caller-object restriction was accepted."))
             return 1;
     }
-    for (const auto* companion : {L"--appcontainer-experimental", L"--allow-caller-access"})
-    {
-        if (!Expect(!Parse(std::array {
-                        L"launch-as.exe",
-                        L"--mode",
-                        L"interactive",
-                        L"--share-logon-sid",
-                        L"--allow-caller-access",
-                        companion,
-                        L"--user",
-                        L"LaunchAsUser",
-                        L"--",
-                        L"C:\\Windows\\System32\\cmd.exe"
-                    }),
-                L"Caller access was accepted twice or with an AppContainer."))
-            return 1;
-    }
+    if (!Expect(!Parse(std::array {
+                    L"launch-as.exe",
+                    L"--mode",
+                    L"interactive",
+                    L"--share-logon-sid",
+                    L"--allow-caller-access",
+                    L"--allow-caller-access",
+                    L"--user",
+                    L"LaunchAsUser",
+                    L"--",
+                    L"C:\\Windows\\System32\\cmd.exe"
+                }),
+            L"Repeated caller access was accepted."))
+        return 1;
     if (!Expect(!Parse(std::array {
                     L"launch-as.exe",
                     L"--mode",
@@ -125,23 +121,20 @@ int wmain()
                 }),
             L"Caller access was accepted without a shared logon SID."))
         return 1;
-    for (const auto* companion : {L"--appcontainer-experimental", L"--low-integrity"})
-    {
-        const auto shared = Parse(std::array {
-            L"launch-as.exe",
-            L"--mode",
-            L"interactive",
-            L"--share-logon-sid",
-            companion,
-            L"--user",
-            L"LaunchAsUser",
-            L"--",
-            L"C:\\Windows\\System32\\cmd.exe"
-        });
-        if (!Expect(shared && shared->shareLogonSid,
-                L"Shared logon SID rejected a supported companion flag."))
-            return 1;
-    }
+    const auto sharedLow = Parse(std::array {
+        L"launch-as.exe",
+        L"--mode",
+        L"interactive",
+        L"--share-logon-sid",
+        L"--low-integrity",
+        L"--user",
+        L"LaunchAsUser",
+        L"--",
+        L"C:\\Windows\\System32\\cmd.exe"
+    });
+    if (!Expect(sharedLow && sharedLow->shareLogonSid && sharedLow->lowIntegrity,
+            L"Shared logon SID rejected Low integrity."))
+        return 1;
     for (const auto* mode : {L"console", L"interactive"})
     {
         if (!Expect(!Parse(std::array {
@@ -179,91 +172,8 @@ int wmain()
                 }),
             L"Shared logon SID was accepted in explicit console mode."))
         return 1;
-    const auto container = Parse(std::array {
-        L"launch-as.exe",
-        L"--user",
-        L"LaunchAsUser",
-        L"--appcontainer-experimental",
-        L"--",
-        L"C:\\Windows\\System32\\cmd.exe"
-    });
-    const auto capability = Parse(std::array {
-        L"launch-as.exe",
-        L"--user",
-        L"LaunchAsUser",
-        L"--appcontainer-experimental",
-        L"--appcontainer-capability",
-        L"internetClient",
-        L"--appcontainer-capability",
-        L"S-1-15-3-4",
-        L"--",
-        L"C:\\Windows\\System32\\cmd.exe"
-    });
-    if (!Expect(container && container->appContainer.enabled &&
-                    container->appContainer.capabilities.empty(),
-            L"AppContainer must default to zero capabilities.") ||
-        !Expect(capability && capability->appContainer.capabilities ==
-                                  std::vector<std::wstring> {L"internetClient", L"S-1-15-3-4"},
-            L"Capabilities were not retained."))
-        return 1;
-    for (const auto* conflict :
-        {L"--appcontainer-experimental", L"--restrict-access", L"--low-integrity"})
-    {
-        if (!Expect(!Parse(std::array {
-                        L"launch-as.exe",
-                        L"--user",
-                        L"LaunchAsUser",
-                        L"--appcontainer-experimental",
-                        conflict,
-                        L"--",
-                        L"C:\\Windows\\System32\\cmd.exe"
-                    }),
-                L"Conflicting or duplicate AppContainer flags were accepted."))
-            return 1;
-    }
-    if (!Expect(!Parse(std::array {
-                    L"launch-as.exe",
-                    L"--user",
-                    L"LaunchAsUser",
-                    L"--appcontainer-capability",
-                    L"internetClient",
-                    L"--",
-                    L"C:\\Windows\\System32\\cmd.exe"
-                }),
-            L"A capability without AppContainer was accepted."))
-        return 1;
-    const auto interactiveContainer = Parse(std::array {
-        L"launch-as.exe",
-        L"--user",
-        L"LaunchAsUser",
-        L"--appcontainer-experimental",
-        L"--mode",
-        L"interactive",
-        L"--",
-        L"C:\\Windows\\System32\\cmd.exe"
-    });
-    if (!Expect(interactiveContainer && interactiveContainer->appContainer.enabled &&
-                    interactiveContainer->sessionMode == launch_as::SessionMode::Interactive,
-            L"Interactive AppContainer was rejected."))
-        return 1;
-    for (const auto* conflict :
-        {L"--restrict-access", L"--low-integrity", L"--allow-container-creation"})
-    {
-        if (!Expect(!Parse(std::array {
-                        L"launch-as.exe",
-                        L"--user",
-                        L"LaunchAsUser",
-                        L"--appcontainer-experimental",
-                        L"--mode",
-                        L"interactive",
-                        conflict,
-                        L"--",
-                        L"C:\\Windows\\System32\\cmd.exe"
-                    }),
-                L"A conflicting interactive AppContainer flag was accepted."))
-            return 1;
-    }
-    for (const auto* retired : {L"--restrict-reads", L"--restrict-writes"})
+    for (const auto* retired :
+        {L"--restrict-reads", L"--restrict-writes", L"--appcontainer-experimental"})
     {
         if (!Expect(!Parse(std::array {
                         L"launch-as.exe",

@@ -87,7 +87,7 @@ try {
     if ($null -eq $window -or $targetReport -notmatch '(?m)^probeSucceeded=(true|false)\r?$') {
         throw 'The appearance target did not create its report and visible window.'
     }
-    foreach ($line in @('probeSucceeded=true', 'windowThemed=true', 'tokenAppContainer=false',
+    foreach ($line in @('probeSucceeded=true', 'windowThemed=true',
             'callerEventError=5',
             'callerProcessReadError=5', 'callerProcessTerminateError=5', 'tokenIntegrityRid=8192', "tokenLogonSid=$callerLogonSid")) {
         if ($targetReport -notmatch ('(?m)^{0}\s*$' -f [regex]::Escape($line))) {

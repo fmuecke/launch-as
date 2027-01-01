@@ -22,10 +22,10 @@ The service provides one narrow operation:
 > An authorised interactive user asks the broker to start a program of their choice as a configured launch-as-managed Windows account, in a chosen session mode.
 
 The caller never receives, reads, or decrypts the restricted account password. Default launches
-keep an independent logon SID. Current interactive opt-ins are exceptions to the independent-SID
-requirements in the original design below: interactive AppContainer shares the authenticated
-caller's logon SID under confinement; `--share-logon-sid` explicitly permits sharing it without
-that confinement, under a restricted token unless `--allow-caller-access` is also given. See the current contract in section 8.1 and the security implications in the
+keep an independent logon SID. One interactive opt-in is an exception to the independent-SID
+requirements in the original design below: `--share-logon-sid` explicitly shares the authenticated
+caller's logon SID, under a restricted token unless `--allow-caller-access` is also given.
+See the current contract in section 8.1 and the security implications in the
 [threat model](THREAT_MODEL.md).
 
 ---
@@ -325,17 +325,16 @@ Interactive launch requests may additionally carry `"shareLogonSid":true`, corre
 `--mode interactive --share-logon-sid`. The broker derives the shared SID from the authenticated
 caller, never from a client-supplied identity. The field is rejected on console and management
 requests, including when false; duplicate or non-boolean values are invalid. Omission defaults
-to false. Interactive AppContainer requests already share the SID and may also supply this field;
-they must still pass AppContainer validation before resume.
+to false.
 
-Without an AppContainer, the broker creates the child with a fully restricted token. Its restricting
+By default, the broker creates the child with a fully restricted token. Its restricting
 SIDs are the account, `Everyone`, `Users`, `Authenticated Users`, `INTERACTIVE`, `LOCAL`,
 `RESTRICTED`, `S-1-5-90-0` and `S-1-5-90-0-<session>`; the shared logon SID is not among them. The
 broker verifies this on the suspended child and fails the launch otherwise. `restrictAccess` needs a
 different token, so combining it with `shareLogonSid` is invalid unless `allowCallerAccess` is true.
 
 `"allowCallerAccess":true`, corresponding to `--allow-caller-access`, omits the restricted token. It
-is valid only with `shareLogonSid` and without `appContainer`; it is rejected on console and
+is valid only with `shareLogonSid`; it is rejected on console and
 management requests, and defaults to false. The broker returns `session_limit_reached` when an
 account would run shared-SID sessions with and without this field at the same time.
 
@@ -344,7 +343,7 @@ Shared-SID launches need no desktop or named-object directory lease. The client 
 theming and best-effort borders. With caller access it also permits
 caller-process and named-object access where ACLs admit that SID. The client warns about this;
 the broker audits the `shareLogonSid` and `allowCallerAccess` settings. Separate workload confinement, such as
-AppContainer or a validated MXC setup, must mitigate that access for untrusted workloads. Neither
+a validated MXC setup, must mitigate that access for untrusted workloads. Neither
 Low integrity, write restriction nor permission to create containers restores this separation.
 
 ### 8.2 Response (broker → client)
@@ -361,14 +360,10 @@ Error responses contain a stable reason code and a Win32 error. For a workspace 
 `reasonCode` may contain `workspace_acl:` followed by the folder, account, and permissions.
 The Win32 error is `ERROR_INVALID_ACL` for unsafe rights or `ERROR_ACCESS_DENIED` for missing rights.
 
-An interactive AppContainer launch includes `appContainerSid` in its `launched` response.
-Shared-SID interactive launches, including AppContainer launches, receive a second response
+Shared-SID interactive launches receive a second response
 with `reasonCode` set to `completed` after the broker confirms process-tree exit and releases
 the session. That response has no `processId` or command exit code. Teardown errors return
 `session_teardown_failed` with the Win32 error. A disconnect before completion is a client error.
-If the AppContainer filesystem cleanup exceeds its synchronous budget, the broker continues cleanup
-in the background and returns `completed_cleanup_pending` for interactive launches or
-`exited_cleanup_pending` for console launches. The console reply still carries the command exit code.
 A console reply with a known command exit code also carries a nonzero `cleanupError` when teardown
 fails. The launcher reports the cleanup error and returns the command exit code.
 
@@ -659,8 +654,8 @@ pre-broker launcher design; Credential Manager, `register`, `--credential-mode`,
 - `launch-as.exe [run] --user <managed-local-user> [--workspace <directory>] --
   <absolute-executable> [arguments...]` is the console-launch CLI. `run` is optional. The
   client requires an existing absolute executable and, when supplied, an existing absolute
-  workspace. The workspace becomes the child's initial current directory. Restricted and
-  AppContainer launches require `--workspace`. Ordinary launches default to the client's current
+  workspace. The workspace becomes the child's initial current directory. Restricted
+  launches require `--workspace`. Ordinary launches default to the client's current
   directory. The client sends the resulting path in the broker's `workingDirectory` request field.
 - The client starts the demand-start `launch-as-broker` service and connects to its local,
   message-mode control pipe. The pipe rejects remote clients. Its DACL admits the authorised

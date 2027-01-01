@@ -29,7 +29,6 @@ struct BrokerSession final
     InteractiveDesktopLeaseConnection desktopLease;
     std::vector<BYTE> accountSid;
     std::wstring workspaceAclError;
-    std::wstring appContainerSid;
 };
 
 } // namespace launch_as::broker

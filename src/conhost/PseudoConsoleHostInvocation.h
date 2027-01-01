@@ -4,8 +4,6 @@
 
 #pragma once
 
-#include "AppContainerOptions.h"
-
 #include <Windows.h>
 #include <filesystem>
 #include <span>
@@ -19,7 +17,6 @@ struct PseudoConsoleHostInvocation
 {
     bool inheritCursor = false;
     bool allowContainerCreation = false;
-    AppContainerOptions appContainer;
     std::filesystem::path executable;
     std::vector<std::wstring> processArguments;
     std::wstring pipeIn;

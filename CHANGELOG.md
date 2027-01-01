@@ -2,34 +2,24 @@
 
 ## [Unreleased]
 
+- **Breaking change.** Removed the experimental AppContainer mode: `--appcontainer-experimental`, `--appcontainer-capability` and their broker request fields. Use Microsoft Execution Containers (`wxc-exec`) for confinement. Update the client and broker together. Package grants, profiles and loopback exemptions from earlier launches are not cleaned up; see [Upgrading from AppContainer mode](README.md#upgrading-from-appcontainer-mode).
 - **Breaking change.** Replace `--working-directory` with `--workspace` to set the child's initial
   current directory.
 - Added: `launch-as-admin workspace provision|revoke` manages account grants on a specified
-  directory. Restricted and AppContainer launches require an explicit workspace and check its ACLs.
+  directory. Restricted launches require an explicit workspace and check its ACLs.
 - Security: `--restrict-access` rejects workspace paths the managed account can replace by
   renaming or deleting directories, and reports the unsafe permissions.
 - Added: `--share-logon-sid` opts interactive launches into the caller's logon SID for native theming and best-effort orange borders; console mode rejects it. It needs no desktop/directory lease.
 - Security: These launches use a restricted token that denies caller processes and named objects reachable only through the shared SID. Programs with their own sandbox may not start under it; VS Code needs `--no-sandbox`. The clipboard, screen, keyboard hooks and window messages remain exposed.
 - Added: `--allow-caller-access` opts out of that token and prints a warning. It is required to combine `--share-logon-sid` with `--restrict-access` or `--allow-container-creation`. One account cannot run shared-SID sessions with and without it at the same time.
-- Security: With `--allow-caller-access`, caller-process memory/termination and named-object access are exposed where ACLs admit the SID. Mitigate untrusted workloads separately with AppContainer or a validated MXC setup; `--restrict-access`, `--low-integrity` and `--allow-container-creation` do not restore that separation. Interactive AppContainer validation remains mandatory when requested.
+- Security: With `--allow-caller-access`, caller-process memory/termination and named-object access are exposed where ACLs admit the SID. Mitigate untrusted workloads separately with a validated MXC setup; `--restrict-access`, `--low-integrity` and `--allow-container-creation` do not restore that separation.
 - Added: `launch-as-borders.exe` colours the borders of every window whose process runs as a specified account. It is a visual aid, not a security boundary.
   - `start --user <account>` runs it in the background without a console; `run --user <account>` runs it until Ctrl+C.
   - `stop` terminates instances of the same executable path that the caller can inspect and terminate. Other users' instances may need an elevated stop.
-- Added: `--mode interactive --appcontainer-experimental` runs the GUI target in an AppContainer that carries the caller's logon SID, so its windows are themed. The launcher colours the borders of the account's windows orange. This mode takes no desktop lease and rejects `--restrict-access`, `--low-integrity` and `--allow-container-creation`. The interactive broker request accepts the `appContainer` and `capabilities` fields.
-- Security: In this mode the child token holds the caller's logon SID, logged on through a broker-owned trusted LSA connection under a thread-scoped TCB privilege. The broker terminates a child that is not an AppContainer in the caller's session. The AppContainer check denied the caller's processes and session objects in testing, and UIPI blocked messages to caller windows. Objects that grant both the caller's logon SID and all application packages remain reachable. The clipboard and low-level keyboard hooks remain exposed. The container name is registered for SYSTEM only around process creation.
-- Tests: Added option and protocol coverage, an interactive AppContainer acceptance case that runs after the other scope tests, and AppContainer read access to the acceptance work directory. The target probe also reports theming and AppContainer state.
-- Fixed AppContainer profile navigation in console and interactive launches. The broker leases
-  traversal on the profile's parent, typically `C:\Users`, and inheritable Modify access on
-  the profile and workspace. Grants respect inherited denies and are released after the last
-  job sharing them exits. Abrupt broker termination or moving files outside the leased trees
-  can leave grants behind.
-- Fixed lease propagation to existing caller-owned workspace contents. The SYSTEM broker
-  updates checked objects by handle and skips protected ACLs, reparse points, and multiply linked files.
 - Added: `--allow-container-creation` for console and interactive launches. It lets the child start AppContainer-based sandboxes, such as wxc-exec process containers, including targets that load `user32`, such as PowerShell.
   - Console: the console host grants `S-1-15-2-2` (all restricted application packages) access to the launch's hidden session-0 window station and desktop. Without it, container processes fail with `STATUS_DLL_INIT_FAILED (0xC0000142)`. The broker request carries a new console-only `allowContainerCreation` field.
   - Interactive: the lease also grants `READ_CONTROL` on the caller session's `BaseNamedObjects` directory and query, traverse, create object and create subdirectory on `AppContainerNamedObjects`. Without these grants, creating the container fails with `ERROR_ACCESS_DENIED`.
 - Security: Interactive: the child can create objects and subdirectories in the caller session's `AppContainerNamedObjects` directory, including pre-creating the namespace of an AppContainer app that has not started yet. Console: every AppContainer process can read and write objects on the launch's hidden desktop; this lasts until the launch's window station is destroyed. Both are opt-in.
-- Changed: `--appcontainer-experimental` also grants its container SID `DESKTOP_WRITEOBJECTS` on the console desktop, matching `--allow-container-creation`. Without it, container processes that load `user32` were measured to fail initialization.
 - Limitation: wxc-exec fails to create its container at Low integrity, so `--low-integrity` does not combine with it.
 - Tests: Added option-parsing, protocol and console-host argument coverage, plus an `--allow-container-creation` mode for the interactive ACL lease probe, which both interactive Sandbox acceptance workflows now also run.
 

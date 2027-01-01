@@ -334,14 +334,12 @@ DWORD BrokerApplication::Launch(
 {
     BrokerChildProcess& child = session.child;
     BrokerReadScope* readScope = nullptr;
-    std::wstring workspaceFailurePath;
     bool sessionReserved = false;
-    std::unique_lock launchLock(launchMutex_, std::defer_lock);
     const auto complete = [&](DWORD result)
     {
         const std::wstring scopePath = result != ERROR_SUCCESS && readScope != nullptr
                                            ? readScope->failurePath()
-                                           : workspaceFailurePath;
+                                           : std::wstring {};
         if (result != ERROR_SUCCESS && sessionReserved)
         {
             if (readScope != nullptr)
@@ -349,21 +347,7 @@ DWORD BrokerApplication::Launch(
                 session.workspaceAclError =
                     readScope->WorkspaceAclDiagnostic(result, request.profileId);
             }
-            if (request.appContainer.enabled)
-            {
-                launchLock.unlock();
-            }
             child.TerminateAndWaitForExitConfirmed();
-            const DWORD leaseError = child.ReleaseAppContainerFilesystem();
-            if (leaseError != ERROR_SUCCESS)
-            {
-                LogLaunchAction(request.requestId,
-                    request.profileId,
-                    leaseError == ERROR_IO_PENDING ? L"appcontainer.filesystem.cleanup.pending"
-                                                   : L"appcontainer.filesystem.release.failed",
-                    {},
-                    leaseError);
-            }
             const DWORD restoreError = ReleaseSession(request, session);
             if (restoreError != ERROR_SUCCESS)
             {
@@ -400,7 +384,7 @@ DWORD BrokerApplication::Launch(
     {
         return complete(ERROR_INVALID_PARAMETER);
     }
-    launchLock.lock();
+    std::lock_guard launchLock(launchMutex_);
     const DWORD sidError =
         registration_.GetManagedAccountSid(request.profileId, session.accountSid);
     if (sidError != ERROR_SUCCESS)
@@ -435,15 +419,11 @@ DWORD BrokerApplication::Launch(
         return complete(resetError);
     }
     BrokerLogonToken token;
-    const bool interactiveContainer =
-        request.operation == RequestOperation::InteractiveLaunch && request.appContainer.enabled;
-    const bool shareLogonSid = request.operation == RequestOperation::InteractiveLaunch &&
-                               (interactiveContainer || request.shareLogonSid);
     const DWORD logonError = LogOnBrokerAccount(request.profileId,
         password,
         token,
         request.restrictAccess,
-        shareLogonSid ? const_cast<BYTE*>(caller.logonSid.data()) : nullptr);
+        request.shareLogonSid ? const_cast<BYTE*>(caller.logonSid.data()) : nullptr);
     password.Clear();
     if (logonError != ERROR_SUCCESS)
     {
@@ -451,7 +431,7 @@ DWORD BrokerApplication::Launch(
     }
     std::vector<UniqueHandle> workspacePins;
     std::wstring checkedWorkspace;
-    if (request.restrictAccess || request.appContainer.enabled)
+    if (request.restrictAccess)
     {
         const DWORD error = OpenBrokerWorkspace(token.get(),
             request.profileId,
@@ -465,17 +445,6 @@ DWORD BrokerApplication::Launch(
     }
     const auto& launchDirectory =
         checkedWorkspace.empty() ? request.workingDirectory : checkedWorkspace;
-    if (request.appContainer.enabled)
-    {
-        BrokerReadScope validation;
-        const DWORD error = validation.ValidateWorkspace(token.get(), workspacePins, true);
-        if (error != ERROR_SUCCESS)
-        {
-            workspaceFailurePath = validation.failurePath();
-            session.workspaceAclError = validation.WorkspaceAclDiagnostic(error, request.profileId);
-            return complete(error);
-        }
-    }
     const HANDLE authorizedWorkspace = workspacePins.empty() ? nullptr : workspacePins.back().get();
     if (request.log)
     {
@@ -496,9 +465,7 @@ DWORD BrokerApplication::Launch(
             lease,
             request.lowIntegrity,
             readScope,
-            request.appContainer,
             request.shareLogonSid,
-            interactiveContainer ? &session.appContainerSid : nullptr,
             request.allowCallerAccess,
             authorizedWorkspace);
         if (launchError != ERROR_SUCCESS)
@@ -521,15 +488,6 @@ DWORD BrokerApplication::Launch(
     {
         conhostArguments.emplace_back(L"--inherit-cursor");
     }
-    if (request.appContainer.enabled)
-    {
-        conhostArguments.emplace_back(L"--appcontainer-experimental");
-        for (const auto& capability : request.appContainer.capabilities)
-        {
-            conhostArguments.insert(
-                conhostArguments.end(), {L"--appcontainer-capability", capability});
-        }
-    }
     if (request.allowContainerCreation)
     {
         conhostArguments.emplace_back(L"--allow-container-creation");
@@ -544,7 +502,6 @@ DWORD BrokerApplication::Launch(
             L"--"});
     conhostArguments.insert(
         conhostArguments.end(), request.arguments.begin(), request.arguments.end());
-    std::wstring preparationContext;
     const DWORD launchError = LaunchBrokerConsoleHost(token.get(),
         request.profileId,
         conhostArguments,
@@ -552,19 +509,9 @@ DWORD BrokerApplication::Launch(
         child,
         request.lowIntegrity,
         readScope,
-        request.appContainer,
-        &preparationContext,
         authorizedWorkspace);
     if (launchError != ERROR_SUCCESS)
     {
-        if (request.appContainer.enabled && !preparationContext.empty())
-        {
-            LogLaunchAction(request.requestId,
-                request.profileId,
-                L"appcontainer.prepare.failed",
-                preparationContext,
-                launchError);
-        }
         return complete(launchError);
     }
     const DWORD validationError = ValidateChildLogonSid(child.process(), caller.logonSid);
@@ -596,10 +543,9 @@ DWORD BrokerApplication::FinishSession(
             EVENTLOG_ERROR_TYPE, BrokerAuditEvent::SessionTeardownFailed, fields));
         return ERROR_BUSY;
     }
-    DWORD leaseError = session.child.ReleaseAppContainerFilesystem();
+    DWORD leaseError = ERROR_SUCCESS;
     // Shared-SID launches already have desktop/directory access and take no lease.
-    if (request.operation == RequestOperation::InteractiveLaunch && !request.appContainer.enabled &&
-        !request.shareLogonSid)
+    if (request.operation == RequestOperation::InteractiveLaunch && !request.shareLogonSid)
     {
         leaseError = ReleaseInteractiveDesktopLease(session.desktopLease);
     }
@@ -612,7 +558,7 @@ DWORD BrokerApplication::FinishSession(
     {
         LogLaunchAction(request.requestId, request.profileId, L"session.closed", {}, leaseError);
     }
-    if (leaseError != ERROR_SUCCESS && leaseError != ERROR_IO_PENDING)
+    if (leaseError != ERROR_SUCCESS)
     {
         const std::array<std::wstring, 4> fields {
             L"operation=launch",

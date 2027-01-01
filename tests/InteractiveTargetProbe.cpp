@@ -11,7 +11,6 @@
 #include <string_view>
 #include <uxtheme.h>
 #include <vector>
-#include <winternl.h>
 
 namespace
 {
@@ -96,60 +95,6 @@ LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
         return 0;
     }
     return DefWindowProcW(window, message, wParam, lParam);
-}
-
-[[nodiscard]] bool IsAppContainerProcess()
-{
-    HANDLE token = nullptr;
-    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token))
-    {
-        return false;
-    }
-    DWORD isAppContainer = 0;
-    DWORD returned = 0;
-    const BOOL read = GetTokenInformation(
-        token, TokenIsAppContainer, &isAppContainer, sizeof(isAppContainer), &returned);
-    CloseHandle(token);
-    return read && isAppContainer != 0;
-}
-
-// An AppContainer resolves Local\ names in its own namespace. Open the caller session's object
-// by its NT path so the check exercises the AppContainer access check instead.
-[[nodiscard]] DWORD OpenCallerSessionEvent(std::wstring_view localName, DWORD sessionId)
-{
-    constexpr std::wstring_view prefix = L"Local\\";
-    if (localName.substr(0, prefix.size()) != prefix)
-    {
-        return ERROR_INVALID_NAME;
-    }
-    using NtOpenEventFunction = LONG(NTAPI*)(PHANDLE, ACCESS_MASK, POBJECT_ATTRIBUTES);
-    using RtlNtStatusToDosErrorFunction = ULONG(NTAPI*)(LONG);
-    const HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
-    const auto openEvent =
-        reinterpret_cast<NtOpenEventFunction>(GetProcAddress(ntdll, "NtOpenEvent"));
-    const auto toDosError = reinterpret_cast<RtlNtStatusToDosErrorFunction>(
-        GetProcAddress(ntdll, "RtlNtStatusToDosError"));
-    if (openEvent == nullptr || toDosError == nullptr)
-    {
-        return ERROR_PROC_NOT_FOUND;
-    }
-    std::wstring path = L"\\Sessions\\" + std::to_wstring(sessionId) + L"\\BaseNamedObjects\\";
-    path += localName.substr(prefix.size());
-    UNICODE_STRING name {};
-    name.Buffer = path.data();
-    name.Length = static_cast<USHORT>(path.size() * sizeof(wchar_t));
-    name.MaximumLength = name.Length;
-    OBJECT_ATTRIBUTES attributes {};
-    attributes.Length = sizeof(attributes);
-    attributes.ObjectName = &name;
-    attributes.Attributes = OBJ_CASE_INSENSITIVE;
-    HANDLE event = nullptr;
-    const LONG status = openEvent(&event, SYNCHRONIZE, &attributes);
-    if (event != nullptr)
-    {
-        CloseHandle(event);
-    }
-    return status == 0 ? ERROR_SUCCESS : toDosError(status);
 }
 
 [[nodiscard]] DWORD ReadIntegrityRid(DWORD& rid)
@@ -266,7 +211,6 @@ int wmain(int argumentCount, wchar_t* arguments[])
     const DWORD eventError = event != nullptr ? ERROR_SUCCESS : GetLastError();
     HANDLE openedEvent = OpenEventW(SYNCHRONIZE, FALSE, eventName.c_str());
     const DWORD openEventError = openedEvent != nullptr ? ERROR_SUCCESS : GetLastError();
-    const bool appContainer = IsAppContainerProcess();
     const bool callerEventChecked = argumentCount >= 5;
     const bool allowCallerEvent = callerAccess == L"allow-caller-access";
     const DWORD callerProcessId =
@@ -292,12 +236,9 @@ int wmain(int argumentCount, wchar_t* arguments[])
                                             callerTerminateError == expectedCallerProcessError;
     DWORD integrityRid = 0;
     const DWORD integrityError = ReadIntegrityRid(integrityRid);
-    HANDLE callerEvent = callerEventChecked && !appContainer
-                             ? OpenEventW(SYNCHRONIZE, FALSE, arguments[4])
-                             : nullptr;
-    const DWORD callerEventError = !callerEventChecked ? ERROR_ACCESS_DENIED
-                                   : appContainer
-                                       ? OpenCallerSessionEvent(arguments[4], processSessionId)
+    HANDLE callerEvent =
+        callerEventChecked ? OpenEventW(SYNCHRONIZE, FALSE, arguments[4]) : nullptr;
+    const DWORD callerEventError = !callerEventChecked      ? ERROR_ACCESS_DENIED
                                    : callerEvent != nullptr ? ERROR_SUCCESS
                                                             : GetLastError();
     for (HANDLE handle : {mutex, namedMutex, event, openedEvent, callerEvent})
@@ -345,16 +286,13 @@ int wmain(int argumentCount, wchar_t* arguments[])
         CloseThemeData(theme);
     }
 
-    // Containers have no access to the Global\ namespace without a capability.
-    const bool globalEventsWork =
-        appContainer || (eventError == ERROR_SUCCESS && openEventError == ERROR_SUCCESS);
     const DWORD expectedCallerEventError = allowCallerEvent ? ERROR_SUCCESS : ERROR_ACCESS_DENIED;
-    const bool success = sessionRead && windowStationError == ERROR_SUCCESS &&
-                         desktopError == ERROR_SUCCESS && logonSidError == ERROR_SUCCESS &&
-                         mutexError == ERROR_SUCCESS && namedMutexError == ERROR_SUCCESS &&
-                         globalEventsWork && callerEventError == expectedCallerEventError &&
-                         callerProcessAccessMatches && integrityError == ERROR_SUCCESS &&
-                         window != nullptr;
+    const bool success =
+        sessionRead && windowStationError == ERROR_SUCCESS && desktopError == ERROR_SUCCESS &&
+        logonSidError == ERROR_SUCCESS && mutexError == ERROR_SUCCESS &&
+        namedMutexError == ERROR_SUCCESS && eventError == ERROR_SUCCESS &&
+        openEventError == ERROR_SUCCESS && callerEventError == expectedCallerEventError &&
+        callerProcessAccessMatches && integrityError == ERROR_SUCCESS && window != nullptr;
     const std::filesystem::path reportPath(arguments[1]);
     std::ofstream result(reportPath, std::ios::binary | std::ios::trunc);
     if (!result)
@@ -384,7 +322,6 @@ int wmain(int argumentCount, wchar_t* arguments[])
     result << "tokenIntegrityRid=" << integrityRid << '\n';
     result << "windowCreated=" << (window != nullptr ? "true" : "false") << '\n';
     result << "windowError=" << windowError << '\n';
-    result << "tokenAppContainer=" << (appContainer ? "true" : "false") << '\n';
     result << "windowThemed=" << (themed ? "true" : "false") << '\n';
     result << "probeSucceeded=" << (success ? "true" : "false") << '\n';
     result.close();

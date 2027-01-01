@@ -19,11 +19,12 @@ account password. The broker creates an independent logon session, so the child 
 the caller's logon SID or its default access to the caller's processes.
 
 This is a general-purpose alternate-account launcher: its authorised caller can choose a configured
-launch-as-managed account and any absolute executable. Default launches provide identity separation;
-`--appcontainer-experimental` adds Windows AppContainer confinement for console and interactive
-commands. Neither protects against a local administrator or kernel-level attacker. Interactive mode puts
-the target on the caller's shared desktop, so screen, window, clipboard, and input interaction are
-intentionally possible even though the target retains an independent logon SID.
+launch-as-managed account and any absolute executable. Default launches provide identity separation,
+not confinement. To confine the workload, run it through a sandbox such as
+[Microsoft Execution Containers](#microsoft-execution-containers-wxc). Neither protects against a
+local administrator or kernel-level attacker. Interactive mode puts the target on the caller's shared
+desktop, so screen, window, clipboard, and input interaction are intentionally possible even though
+the target retains an independent logon SID by default.
 
 ## Why not PsExec or `runas.exe`?
 
@@ -119,8 +120,8 @@ From a normal terminal, launch a configured launch-as-managed account in the cur
 creates the terminal data pipes, and returns the target program's exit code. The broker owns the
 temporary launch password and kills the console job when the client control connection closes.
 
-The workspace is the child's initial current directory. Restricted and AppContainer launches
-require `--workspace`. Ordinary launches default to the caller's current directory.
+The workspace is the child's initial current directory. Restricted launches require
+`--workspace`. Ordinary launches default to the caller's current directory.
 
 For a GUI program, select interactive mode explicitly:
 
@@ -139,63 +140,36 @@ complete GUI process tree exits and the broker releases that lease.
 **Known limitation:** interactive windows use the classic, unthemed style. The Windows Themes
 service only serves processes that hold the caller's logon SID, which the child deliberately lacks.
 At high DPI, Windows draws this classic frame with visible glitches, such as undersized or
-misplaced caption buttons; window contents still scale correctly. Use an interactive AppContainer,
-below, or explicitly opt into sharing the caller's logon SID for themed windows.
+misplaced caption buttons; window contents still scale correctly. For themed windows, explicitly opt
+into sharing the caller's logon SID.
 
-`--mode interactive --share-logon-sid` enables native theming and automatic orange window borders
-without requiring an AppContainer. It can combine with `--low-integrity`; it is rejected in console
-mode. Shared-SID launches need no desktop or named-object directory lease. Theming requires the caller to be the desktop's signed-in user. Border colouring is
-best effort and a visual aid, not a security boundary.
+`--mode interactive --share-logon-sid` enables native theming and automatic orange window borders.
+It can combine with `--low-integrity`; it is rejected in console mode. Shared-SID launches need no
+desktop or named-object directory lease. Theming requires the caller to be the desktop's signed-in
+user. Border colouring is best effort and a visual aid, not a security boundary.
 
 The child runs with a restricted token that keeps the shared SID for theming, but denies objects that
 admit the child only through that SID, such as the caller's processes, events, and sections.
 Programs with their own sandbox may not start under this token: VS Code needs `--no-sandbox`.
 
 `--share-logon-sid --allow-caller-access` removes that restriction. It is required to combine
-`--share-logon-sid` with `--restrict-access` or `--allow-container-creation`, and is rejected with
-an AppContainer. One account cannot run restricted and unrestricted shared-SID sessions at the same
+`--share-logon-sid` with `--restrict-access` or `--allow-container-creation`.
+One account cannot run restricted and unrestricted shared-SID sessions at the same
 time, because same-account processes can control each other.
 
 **Security:** `--allow-caller-access` authorizes access wherever an object's ACL grants the caller's
 logon SID. Probes demonstrated caller-process memory reads and termination, plus read/write
 access to caller-owned named objects at Medium integrity. `--restrict-access` and `--low-integrity`
 do not restore that separation. Mitigate this separately for untrusted workloads, for example by
-confining them in an AppContainer or an MXC configuration validated for that workload. Merely using
+confining them in an MXC configuration validated for that workload. Merely using
 `--allow-container-creation` or starting a container later leaves the initial process and any
 unconfined children with that access. MXC confinement must be verified separately;
-this flag neither creates nor verifies it. Interactive `--appcontainer-experimental` already shares
-the logon SID and still requires the broker to verify AppContainer confinement, including when
-`--share-logon-sid` is also specified.
+this flag neither creates nor verifies it.
 
 **Known limitation:** the shared desktop exposes keyboard input and the clipboard. In testing, the
 child read the clipboard, installed a low-level keyboard hook, and posted messages to the caller's
 windows. A Low-integrity child could not post the messages, but could still read the clipboard and
 install the hook. Treat anything typed or copied while the child runs as visible to it.
-
-Add `--appcontainer-experimental` for themed windows inside an AppContainer:
-
-```powershell
-.\launch-as.exe `
-    --mode interactive `
-    --appcontainer-experimental `
-    --user LaunchAsUser `
-    --workspace C:\dev\project `
-    -- C:\Tools\App\app.exe
-```
-
-The child's token carries the caller's logon SID, which the Themes service requires, inside an
-AppContainer at Low integrity. Objects granted only to that logon SID stay closed: in testing, the
-child could not open the caller's processes or session objects, and UIPI blocked its messages to
-the caller's windows. It could still read the clipboard and install a low-level keyboard hook.
-This mode uses no desktop lease. The launcher colours the borders of the account's windows
-orange; this is a visual aid, not a security indicator, because the app can reset its own
-border between refreshes. The target and its files must be readable by AppContainers, as under
-Program Files; many desktop apps do not run in an AppContainer. `--restrict-access`,
-`--low-integrity` and `--allow-container-creation` are not supported in this mode.
-Theming needs the caller to be the desktop's signed-in user.
-
-**Legacy profile ACLs:** A later `--low-integrity` console launch failed its write-scope checks
-in tests of the earlier AppContainer implementation that left profile grants in place.
 
 The theming, isolation and clipboard results are measured in the
 [theming and logon SID spike](discovery/Spike%20-%20interactive%20theming%20and%20logon%20SID.md).
@@ -230,6 +204,45 @@ can use the launch's hidden desktop. Only pass the switch when the child needs t
 containers. wxc-exec cannot create its container at Low integrity, so don't combine the switch
 with `--low-integrity` for wxc-exec.
 
+With `--share-logon-sid`, the switch is accepted but has no effect: that launch takes no desktop or
+directory lease.
+
+### Microsoft Execution Containers (WXC)
+
+To confine a workload, start `wxc-exec` through `launch-as`. This example shows themed windows:
+
+```powershell
+& 'C:\Program Files\launch-as\launch-as.exe' `
+    --mode interactive `
+    --share-logon-sid --allow-caller-access `
+    --user LaunchAsUser `
+    --workspace C:\dev\project `
+    -- 'C:\Program Files\wxc\wxc-exec.exe' --config 'C:\Program Files\wxc\project.config'
+```
+
+- **Protect the policy.** Keep the configuration file, and any script that starts this command, where
+  neither the managed account nor the container can write, such as Program Files. Otherwise the
+  workload can change its own policy for the next launch, or run commands as you through the script.
+- **`wxc-exec` runs outside the container.** With `--allow-caller-access` it can access your
+  processes. Only the processes it confines are restricted.
+- **`launch-as` does not check the container.** Verify the configuration for your workload.
+
+Without the two shared-SID options, windows are unthemed and the launch needs
+`--allow-container-creation`.
+
+### Upgrading from AppContainer mode
+
+`--appcontainer-experimental` and `--appcontainer-capability` were removed; use WXC instead. Update
+the client and broker together. The upgrade does not clean up after earlier AppContainer launches:
+
+- Package grants (`S-1-15-2-...`) can remain on the managed profile, its parent (typically
+  `C:\Users`) and workspaces. Inspect them with `icacls <path>` and remove each one that an earlier
+  launch printed with `icacls <path> /remove:g "*<SID>"`. Add `/T` for the profile and workspaces.
+  This also removes grants you added for that SID; `launch-as` no longer starts anything that uses
+  them. Don't remove other package SIDs, which can belong to installed apps.
+- Remove loopback exemptions you added with `CheckNetIsolation.exe LoopbackExempt -d -n=<name>`.
+- AppContainer profiles named `launch-as-...` can remain in the managed account's Windows profile.
+
 Console and interactive launches support these controls:
 
 - `--restrict-access` adds a `WRITE_RESTRICTED` token with the target user, its independent
@@ -250,75 +263,6 @@ Console and interactive launches support these controls:
 - `--low-integrity` independently lowers token integrity to Low. Combine it with
   `--restrict-access` for both controls. Descendants inherit the token controls. Without
   `--restrict-access`, reads follow normal ACLs.
-
-Console launches also support `--appcontainer-experimental`, with **zero capabilities by default**:
-
-```powershell
-.\launch-as.exe --user LaunchAsUser --workspace C:\dev\project `
-    --appcontainer-experimental -- C:\Windows\System32\cmd.exe
-```
-
-Repeat `--appcontainer-capability <name-or-SID>` to grant capabilities explicitly, for example
-`internetClient`, `privateNetworkClientServer`, or a capability SID such as `S-1-15-3-1`.
-These network capabilities also permit DNS-service requests; leave them absent when preventing
-service-mediated DNS exfiltration is the goal. Windows derives custom capability names too,
-so a misspelled name can produce an ineffective capability rather than an error.
-Only `S-1-15-3-...` capability SIDs are accepted. At most 32 distinct input values are supported.
-AppContainer cannot combine with `--restrict-access` or `--low-integrity`.
-
-**Experimental limitation:** AppContainer setup is coupled to launching a command. Separating
-capability and loopback configuration from execution, with explicit provisioning, session
-start/stop and cleanup, remains an open design discussion; see [TODO.md](TODO.md).
-
-The terminal host stays outside the container. The command and its descendants run inside it
-at Low integrity. The broker leases inheritable Modify access on the managed profile and
-workspace, plus non-inheriting traverse and read-attributes access on the profile's parent,
-typically `C:\Users`. It checks the account's existing access and pins the directories before
-editing their ACLs. Overlapping jobs share each lease by directory and package SID.
-The broker preserves grants it finds during the initial walk and releases its grants after
-the last job sharing them exits. The SYSTEM broker updates existing entries by handle,
-including caller-owned files. The walk skips protected ACLs, reparse points, and files with
-multiple hard links. New children inherit access normally. Integrity labels remain unchanged.
-Package grants permit writes to Medium-integrity files, while explicit inheritable Medium
-labels can still prevent new-file creation (error 1314).
-Volume roots, Windows, Program Files, ProgramData and the common Users directory are rejected
-as workspaces.
-
-To explicitly authorize a protected directory, its owner can use the printed
-`AppContainer SID: S-1-15-2-...` and ordinary Windows inheritance:
-
-```powershell
-$containerSid = 'S-1-15-2-...' # Replace with the printed SID.
-icacls.exe C:\dev\project\protected-folder /grant "*${containerSid}:(OI)(CI)M"
-```
-
-The owner's grant persists independently of the broker's leases.
-The AppContainer profile is specific to the account, workspace path and resolved capabilities
-and persists after exit. The launcher reports when the broker needs to finish filesystem cleanup
-in the background. Stopping the broker before cleanup succeeds can leave grants behind. Files
-can retain grants if moved outside the leased trees, given another hard link, or protected after
-propagation. A file moved into a leased tree after the initial walk can lose an independently
-inherited Modify grant for the same package SID during cleanup. Existing capability grants,
-including access to Windows resources available to All Application Packages, remain effective.
-Place agent runtimes in the workspace, managed profile or a location already readable by
-AppContainers, such as Program Files, so the confined command can load its dependencies.
-Preparation failures record the operation and path in the broker log, collected by `--log`.
-
-Network policy remains external. For a local model proxy, use its numeric address
-`http://127.0.0.1:8080` and prepare a loopback exemption separately if required. Each launch prints
-`AppContainer: launch-as-...`; an administrator can use that name with
-`CheckNetIsolation.exe LoopbackExempt -a -n=<printed-name>`. The exemption permits loopback for
-that identity, including other localhost ports; enforce the permitted endpoints through your WFP
-policy. Remove an exemption with `LoopbackExempt -d -n=<printed-name>`.
-
-A disposable Windows Sandbox probe observed zero DNS packets for `GetAddrInfoW`, `DnsQuery_W`
-and `DnsQueryEx` in a zero-capability container, with successful receiver controls. The DNS APIs
-returned access denied. A loopback exemption allowed a TCP connection to `127.0.0.1:8080`
-without enabling those DNS requests. This is bounded evidence for those APIs and that guest,
-not a guarantee against all DNS/exfiltration paths. A reachable proxy or localhost service that
-resolves attacker-selected names can still provide an exfiltration path. See the
-[AppContainer network analysis](https://projectzero.google/2021/08/understanding-network-access-windows-app.html)
-for the DNS-service capability check.
 
 Read restriction uses one shared scope per account. Working directories accumulate until
 the last session and its descendants close; then the broker removes its temporary ACEs,
@@ -384,7 +328,7 @@ content changed in its writable profile.
 
 ### Workspace permissions
 
-Set the workspace ACLs before launching with `--restrict-access` or `--appcontainer-experimental`.
+Set the workspace ACLs before launching with `--restrict-access`.
 You can grant the account access from an elevated terminal:
 
 ```powershell
@@ -403,7 +347,8 @@ grants read, execute, and creation rights on the root and inheritable Modify on 
 directly to the managed account SID. New children inherit the grant.
 The broker propagates the root grant to eligible existing children by handle and skips protected
 ACLs, reparse points, and multiply linked files. If the tree keeps changing during provisioning,
-retry after the changes stop.
+retry after the changes stop. A failed first provision is undone for up to 30 seconds; if that
+does not finish, the CLI asks you to run `workspace revoke`. A failed retry keeps the existing grant.
 
 The managed account must lack DELETE on the workspace and its ancestors, FILE_DELETE_CHILD
 on the ancestors, and WRITE_DAC and WRITE_OWNER throughout the path. Check ownership and

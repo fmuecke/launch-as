@@ -3,8 +3,8 @@
 # Project: https://github.com/fmuecke/launch-as
 
 add_library(launch_as_conhost_core STATIC
-    AppContainer.cpp
-    AppContainer.h
+    ContainerWindowAccess.cpp
+    ContainerWindowAccess.h
     PseudoConsoleHost.cpp
     PseudoConsoleHost.h
     PseudoConsoleHostInvocation.cpp

@@ -4,7 +4,6 @@
 
 #pragma once
 
-#include "AppContainerOptions.h"
 #include "ExitCodes.h"
 
 #include <filesystem>
@@ -35,7 +34,6 @@ struct Options
     bool allowContainerCreation = false;
     bool shareLogonSid = false;
     bool allowCallerAccess = false;
-    AppContainerOptions appContainer;
 };
 
 void PrintUsage();

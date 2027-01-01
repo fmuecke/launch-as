@@ -4,7 +4,10 @@
 
 #pragma once
 
-#include "BrokerAppContainerScope.h"
+#include "BrokerWorkspaceGrant.h"
+
+#include <string>
+#include <vector>
 
 namespace launch_as::broker
 {

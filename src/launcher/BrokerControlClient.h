@@ -4,7 +4,6 @@
 
 #pragma once
 
-#include "AppContainerOptions.h"
 #include "LaunchLog.h"
 #include "TerminalEndpoints.h"
 #include "Win32Support.h"
@@ -42,8 +41,7 @@ class BrokerControlConnection final
     std::span<const std::wstring> arguments, std::wstring_view workspace,
     std::wstring_view leasePipe, std::wstring_view nonce, BrokerControlConnection& connection,
     DWORD& processId, bool restrictAccess = false, bool lowIntegrity = false, bool log = false,
-    const AppContainerOptions& appContainer = {}, bool shareLogonSid = false,
-    std::wstring* appContainerSid = nullptr, bool allowCallerAccess = false,
+    bool shareLogonSid = false, bool allowCallerAccess = false,
     std::wstring* workspaceError = nullptr);
 // Requires a completion response from the broker after it finishes the shared-SID session.
 [[nodiscard]] DWORD WaitForBrokerInteractiveExit(BrokerControlConnection& connection);
@@ -51,8 +49,7 @@ class BrokerControlConnection final
     std::span<const std::wstring> arguments, std::wstring_view workspace,
     const TerminalPipeNames& pipes, bool inheritCursor, BrokerControlConnection& connection,
     DWORD& processId, bool restrictAccess = false, bool lowIntegrity = false, bool log = false,
-    const AppContainerOptions& appContainer = {}, bool allowContainerCreation = false,
-    std::wstring* workspaceError = nullptr);
+    bool allowContainerCreation = false, std::wstring* workspaceError = nullptr);
 [[nodiscard]] DWORD WaitForBrokerConsoleExit(
     BrokerControlConnection& connection, DWORD& exitCode, std::wstring& diagnostics);
 

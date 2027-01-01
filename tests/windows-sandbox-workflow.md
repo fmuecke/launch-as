@@ -82,19 +82,7 @@ live result file. A timeout terminates the process and waits for exit before col
 
 The elevated acceptance fixture tests ACL provisioning on supplied paths, access after broker
 restart, revocation after the last job, and ACL preservation outside the managed inheritance.
-The later non-elevated restricted and AppContainer tests also use administrator-managed ACLs.
-
-AppContainer console checks exercise zero capabilities, a capability name and its equivalent SID,
-Low process integrity, writes to Medium-labelled workspace files without relabelling,
-profile writes, outside/junction denial, workspace ACL validation, unchanged hard-link ACLs,
-broker grants on Modify-only workspace roots, SYSTEM propagation to existing caller-owned
-and managed-account-owned contents, and unchanged protected-child ACLs,
-new-file inheritance, repeated propagation to account-owned moved-in files, cleanup of
-profile-parent, profile and workspace grants on exit,
-preservation of explicit inheritable Medium labels (new-file creation remains denied),
-parent-process memory/handle access denial, DNS-service API denial, descendant confinement,
-`cmd.exe`, invalid SIDs and protected workspaces. The native probe runs from its prepared workspace. It does
-not test a particular AI agent or the host's WFP rules. DNS/proxy feasibility was probed separately.
+The later non-elevated restricted tests also use administrator-managed ACLs.
 
 Acceptance covers the scripted console and normal-completion GUI cases; the remaining
 interactive cases are listed in [Build and test](../README.md#build-and-test). The
@@ -102,23 +90,15 @@ feasibility probe does not replace installed-service acceptance.
 The interactive target also checks named mutex creation, global event creation/opening, and
 denied access to a controlled caller-owned event. ACL probes verify the exact non-inheritable
 named-object directory grant, its removal, and preservation of overlapping leases.
-The shared-SID opt-in cases additionally verify the shared caller logon SID without AppContainer.
+The shared-SID opt-in cases additionally verify the shared caller logon SID.
 A controlled caller event and process explicitly grant the caller's logon SID. By default, and with
 `--low-integrity`, the target must be denied both; with `--allow-caller-access` it must open both
 and the CLI must warn. Each case also checks the target's integrity level. Overlapping
 the two kinds of session must be rejected. Once the checks finish, the harness signals the target
 to exit and verifies that it acknowledged the signal before teardown. The desktop-owner appearance
 test runs the default mode and asserts native theming and visible orange borders together with
-those denials. The installed AppContainer case uses implicit logon SID sharing. The launcher
-options and broker protocol tests also cover explicit `--share-logon-sid` with AppContainer.
-The synthetic caller receives temporary coordinator access to the session's named-object
+those denials. The synthetic caller receives temporary coordinator access to the session's named-object
 directory through `LauncherAcceptanceLogon.cs`; this fixture setup stays inside the guest.
-After the other scope tests, an interactive AppContainer run checks the AppContainer token, the
-shared caller logon SID, the denied caller event opened by its NT path, and removal of the
-traversal and workspace grants. The synthetic caller does not own the desktop, so theming is
-reported but not asserted; verify it as the signed-in user. The work directory grants all
-application packages read access for the target probe.
-
 Write-scope acceptance exercises the independent `--low-integrity` flag with and without
 Low integrity in console and interactive modes: profile/working-tree writes, Medium
 outside-file denial for Low launches (including hard-link and junction aliases), outside

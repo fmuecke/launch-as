@@ -4,10 +4,10 @@
 
 #include "BrokerWorkspaceAccess.h"
 
-#include "BrokerAppContainerScope.h"
 #include "BrokerLogonToken.h"
 #include "BrokerReadScope.h"
 #include "BrokerWorkspaceCatalog.h"
+#include "BrokerWorkspaceGrant.h"
 #include "FileSystemAccess.h"
 
 #include <Userenv.h>
@@ -317,14 +317,20 @@ DWORD ProvisionBrokerWorkspace(PSID account, std::wstring_view accountName,
     }
     if (rollbackError != ERROR_SUCCESS)
     {
+        constexpr std::wstring_view advice =
+            L"Could not undo the workspace ACL changes. Run workspace revoke to finish.";
         if (lines.empty())
         {
-            lines.emplace_back(L"The broker will retry the failed workspace ACL rollback.");
+            lines.emplace_back(advice);
         }
         else
         {
-            lines.front() += L" The broker will retry the failed workspace ACL rollback.";
+            lines.front().append(L" ").append(advice);
         }
+    }
+    else if (error == ERROR_BUSY && lines.empty())
+    {
+        lines.emplace_back(L"Retry workspace revoke before provisioning this workspace.");
     }
     else if (error == ERROR_RETRY)
     {

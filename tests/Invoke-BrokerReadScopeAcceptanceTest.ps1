@@ -102,18 +102,16 @@ function Assert-ProfileWorkspaceRejected {
     & $LauncherPath --user $Account --workspace $works[0] -- C:\Windows\System32\cmd.exe /d /c $command
     if ($LASTEXITCODE -ne 0) { throw 'Could not prepare the managed-profile workspace fixture.' }
     foreach ($directory in @($profile, $child)) {
-        foreach ($flag in @('--restrict-access', '--appcontainer-experimental')) {
-            try {
-                $ErrorActionPreference = 'Continue'
-                $output = & $LauncherPath --user $Account $flag --workspace $directory -- `
-                    C:\Windows\System32\cmd.exe /d /c echo profile-command-ran 2>&1
-            }
-            finally { $ErrorActionPreference = 'Stop' }
-            $message = $output | Out-String
-            if ($LASTEXITCODE -eq 0 -or $message.Contains('profile-command-ran') -or
-                $message -notmatch "outside\s+the\s+managed\s+account's\s+profile") {
-                throw "$flag did not reject '$directory' as a profile workspace. $message"
-            }
+        try {
+            $ErrorActionPreference = 'Continue'
+            $output = & $LauncherPath --user $Account --restrict-access --workspace $directory -- `
+                C:\Windows\System32\cmd.exe /d /c echo profile-command-ran 2>&1
+        }
+        finally { $ErrorActionPreference = 'Stop' }
+        $message = $output | Out-String
+        if ($LASTEXITCODE -eq 0 -or $message.Contains('profile-command-ran') -or
+            $message -notmatch "outside\s+the\s+managed\s+account's\s+profile") {
+            throw "--restrict-access did not reject '$directory' as a profile workspace. $message"
         }
     }
 }
@@ -125,17 +123,14 @@ function Assert-JunctionWorkspaceRejected {
     foreach ($directory in @($workspaceAlias, (Join-Path $workspaceAlias 'existing'))) {
         & $LauncherPath --user $Account --workspace $directory -- @noop
         if ($LASTEXITCODE -ne 0) { throw "Unrestricted launch could not use '$directory'." }
-        foreach ($flag in @('--restrict-access', '--appcontainer-experimental')) {
-            $modes = if ($flag -eq '--restrict-access') { @('console', 'interactive') } else { 'console' }
-            foreach ($mode in $modes) {
-                try {
-                    $ErrorActionPreference = 'Continue'
-                    $output = & $LauncherPath --user $Account --mode $mode $flag --workspace $directory -- @noop 2>&1
-                }
-                finally { $ErrorActionPreference = 'Stop' }
-                if ($LASTEXITCODE -eq 0 -or ($output | Out-String) -notmatch 'plain\s+local\s+path') {
-                    throw "$flag in $mode mode did not reject the junction in '$directory'. $output"
-                }
+        foreach ($mode in @('console', 'interactive')) {
+            try {
+                $ErrorActionPreference = 'Continue'
+                $output = & $LauncherPath --user $Account --mode $mode --restrict-access --workspace $directory -- @noop 2>&1
+            }
+            finally { $ErrorActionPreference = 'Stop' }
+            if ($LASTEXITCODE -eq 0 -or ($output | Out-String) -notmatch 'plain\s+local\s+path') {
+                throw "--restrict-access in $mode mode did not reject the junction in '$directory'. $output"
             }
         }
     }

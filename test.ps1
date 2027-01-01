@@ -27,19 +27,18 @@ if (-not (Test-BrokerServiceInstalled)) {
     exit 1
 }
 
-.\out\build\Release\launch-as.exe `
-    --user LaunchAsUser `
-    --restrict-access `
-    --workspace C:\launch-as-workspace\ `
-    -- C:\Windows\System32\cmd.exe /d /k
+# .\out\build\Release\launch-as.exe `
+#     --user LaunchAsUser `
+#     --restrict-access `
+#     --workspace C:\launch-as-workspace\ `
+#     -- C:\Windows\System32\cmd.exe /d /k
 
 .\out\build\Release\launch-as.exe `
-    --mode interactive `
-    --appcontainer-experimental `
     --user LaunchAsUser `
-    --workspace C:\launch-as-workspace\ `
+    --mode interactive `
+    --workspace C:\launch-as-workspace `
+    --share-logon-sid `
     -- 'C:\Program Files\PowerShell\7\pwsh.exe'
 
-#    --share-logon-sid `
 #    --allow-container-creation `
 #    -- C:\Windows\System32\notepad.exe

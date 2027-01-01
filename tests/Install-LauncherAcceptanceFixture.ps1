@@ -59,8 +59,7 @@ try {
     $null = New-Item -ItemType Directory -Path $workspace -Force
     & icacls.exe $scope /grant "*${callerSid}:(OI)(CI)F" "${Account}:RX" /Q
     if ($LASTEXITCODE -ne 0) { throw "Could not prepare $scope." }
-    # Keep the driver's later All Application Packages grant on the probe binaries
-    # from flowing into the AppContainer isolation fixtures.
+    # Keep the driver's later grant on the probe binaries from flowing into this fixture.
     & icacls.exe $scope /inheritance:d /Q
     if ($LASTEXITCODE -ne 0) { throw "Could not protect the fixture ACL for $scope." }
     & icacls.exe $workspace /grant "${Account}:(RX,WD,AD,WEA,WA)" /grant "${Account}:(OI)(CI)(IO)M" /Q

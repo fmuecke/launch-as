@@ -2,9 +2,12 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Project: https://github.com/fmuecke/launch-as
 
-#include "AppContainer.h"
+#include "ContainerWindowAccess.h"
+
+#include "Win32Support.h"
 
 #include <Aclapi.h>
+#include <sddl.h>
 
 namespace launch_as
 {
@@ -62,11 +65,18 @@ DWORD GrantWindowObject(HANDLE object, PSID sid, DWORD mask)
 }
 } // namespace
 
-DWORD GrantContainerWindowAccess(PSID sid, std::wstring& failureContext)
+DWORD GrantContainerWindowAccess(std::wstring& failureContext)
 {
+    // All restricted application packages. This also covers least-privilege containers.
+    failureContext = L"resolve the container SID";
+    LocalAllocation<PSID> containers;
+    if (!ConvertStringSidToSidW(L"S-1-15-2-2", containers.address()))
+    {
+        return GetLastError();
+    }
     failureContext = L"grant container window-station access";
     const DWORD error = GrantWindowObject(GetProcessWindowStation(),
-        sid,
+        containers.get(),
         WINSTA_ACCESSGLOBALATOMS | WINSTA_READATTRIBUTES | WINSTA_ENUMDESKTOPS | READ_CONTROL);
     if (error != ERROR_SUCCESS)
     {
@@ -75,36 +85,8 @@ DWORD GrantContainerWindowAccess(PSID sid, std::wstring& failureContext)
     failureContext = L"grant container desktop access";
     // Measured minimum: user32 initialization in a container fails without DESKTOP_WRITEOBJECTS.
     return GrantWindowObject(GetThreadDesktop(GetCurrentThreadId()),
-        sid,
+        containers.get(),
         DESKTOP_READOBJECTS | DESKTOP_WRITEOBJECTS | READ_CONTROL);
-}
-
-DWORD AppContainer::Initialize(const AppContainerOptions& options)
-{
-    failureContext_ = L"query managed account and working directory";
-    HANDLE rawToken = nullptr;
-    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &rawToken))
-    {
-        return GetLastError();
-    }
-    UniqueHandle token(rawToken);
-    const DWORD characters = GetCurrentDirectoryW(0, nullptr);
-    if (!characters)
-    {
-        return GetLastError();
-    }
-    std::vector<wchar_t> directory(characters);
-    if (!GetCurrentDirectoryW(characters, directory.data()))
-    {
-        return GetLastError();
-    }
-    DWORD error = identity_.Initialize(token.get(), directory.data(), options);
-    if (error != ERROR_SUCCESS)
-    {
-        failureContext_ = identity_.failureContext();
-        return error;
-    }
-    return GrantContainerWindowAccess(identity_.security()->AppContainerSid, failureContext_);
 }
 
 } // namespace launch_as

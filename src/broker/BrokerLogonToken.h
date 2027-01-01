@@ -38,7 +38,7 @@ class BrokerLogonToken final
 
 [[nodiscard]] DWORD GetBrokerAccountSid(std::wstring_view accountName, std::vector<BYTE>& sid);
 // sharedLogonSid, when set, becomes the token's logon SID instead of a new one. The launch must
-// then use an AppContainer or TokenRestriction::CallerObjects unless the caller opted out.
+// then use TokenRestriction::CallerObjects unless the caller opted out.
 [[nodiscard]] DWORD LogOnBrokerAccount(std::wstring_view accountName,
     const SecurePassword& password, BrokerLogonToken& token, bool restrictAccess = false,
     PSID sharedLogonSid = nullptr);

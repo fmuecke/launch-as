@@ -4,8 +4,6 @@
 
 #pragma once
 
-#include "AppContainerOptions.h"
-#include "BrokerAppContainerScope.h"
 #include "Win32Support.h"
 
 #include <Windows.h>
@@ -39,8 +37,6 @@ class BrokerChildProcess final
     [[nodiscard]] bool TerminateAndWaitForExit() noexcept;
     void TerminateAndWaitForExitConfirmed() noexcept;
     [[nodiscard]] bool WaitForProcessTreeExit(DWORD timeoutMilliseconds) const noexcept;
-    // Call after the job tree has exited. The destructor provides fallback cleanup.
-    [[nodiscard]] DWORD ReleaseAppContainerFilesystem() noexcept;
 
   private:
     void Reset() noexcept;
@@ -50,9 +46,7 @@ class BrokerChildProcess final
         const std::wstring& executable, std::vector<wchar_t>& commandLine,
         const std::wstring& directory, BOOL inheritHandles, DWORD creationFlags,
         STARTUPINFOW& startupInfo, bool lowIntegrity, BrokerReadScope* readScope,
-        const AppContainerOptions& appContainer = {}, std::wstring* preparationContext = nullptr,
-        bool confineInAppContainer = false, bool restrictCallerObjects = false,
-        HANDLE workspaceRoot = nullptr);
+        bool restrictCallerObjects = false, HANDLE workspaceRoot = nullptr);
 
     UniqueHandle job_;
     UniqueHandle process_;
@@ -61,21 +55,18 @@ class BrokerChildProcess final
     HANDLE profile_ = nullptr;
     UniqueHandle exitReport_;
     UniqueHandle diagnostics_;
-    AppContainerFilesystemLease appContainerFilesystem_;
 
     friend DWORD CreateBrokerJob(BrokerChildProcess& child);
     friend DWORD LaunchBrokerConsoleHost(HANDLE token, std::wstring_view accountName,
         std::span<const std::wstring> arguments, std::wstring_view workingDirectory,
         BrokerChildProcess& child, bool lowIntegrity, BrokerReadScope* readScope,
-        const AppContainerOptions& appContainer, std::wstring* preparationContext,
         HANDLE authorizedWorkspace);
     friend DWORD LaunchBrokerInteractiveProcess(HANDLE token, std::wstring_view accountName,
         std::span<const std::wstring> arguments, std::wstring_view workingDirectory,
         DWORD targetSessionId, std::wstring_view leasePipeName, std::wstring_view leaseNonce,
         const std::vector<BYTE>& callerLogonSid, BrokerChildProcess& child,
         InteractiveDesktopLeaseConnection& lease, bool lowIntegrity, BrokerReadScope* readScope,
-        const AppContainerOptions& appContainer, bool shareLogonSid, std::wstring* appContainerSid,
-        bool allowCallerAccess, HANDLE authorizedWorkspace);
+        bool shareLogonSid, bool allowCallerAccess, HANDLE authorizedWorkspace);
 #ifdef LAUNCH_AS_TESTING
     friend DWORD LaunchBrokerChildForTesting(std::wstring_view command, BrokerChildProcess& child);
     friend DWORD LaunchQuickBrokerChildForTesting(BrokerChildProcess& child, const DWORD* exitCode);
@@ -89,15 +80,13 @@ class BrokerChildProcess final
 [[nodiscard]] DWORD LaunchBrokerConsoleHost(HANDLE token, std::wstring_view accountName,
     std::span<const std::wstring> arguments, std::wstring_view workingDirectory,
     BrokerChildProcess& child, bool lowIntegrity = false, BrokerReadScope* readScope = nullptr,
-    const AppContainerOptions& appContainer = {}, std::wstring* preparationContext = nullptr,
     HANDLE authorizedWorkspace = nullptr);
 [[nodiscard]] DWORD LaunchBrokerInteractiveProcess(HANDLE token, std::wstring_view accountName,
     std::span<const std::wstring> arguments, std::wstring_view workingDirectory,
     DWORD targetSessionId, std::wstring_view leasePipeName, std::wstring_view leaseNonce,
     const std::vector<BYTE>& callerLogonSid, BrokerChildProcess& child,
     InteractiveDesktopLeaseConnection& lease, bool lowIntegrity = false,
-    BrokerReadScope* readScope = nullptr, const AppContainerOptions& appContainer = {},
-    bool shareLogonSid = false, std::wstring* appContainerSid = nullptr,
+    BrokerReadScope* readScope = nullptr, bool shareLogonSid = false,
     bool allowCallerAccess = false, HANDLE authorizedWorkspace = nullptr);
 [[nodiscard]] DWORD GetTokenLogonSid(HANDLE token, std::vector<BYTE>& logonSid);
 [[nodiscard]] DWORD ValidateChildLogonSid(HANDLE process, const std::vector<BYTE>& callerLogonSid);

@@ -149,16 +149,6 @@ namespace LaunchAs
         -ReportRoot (Split-Path -Parent $ResultPath) `
         -WorkspaceParent (Join-Path $PSScriptRoot 'workspace-acceptance')
 
-    & (Join-Path $PSScriptRoot 'Invoke-AppContainerAcceptanceTest.ps1') `
-        -Account $TargetUser -LauncherPath $launcherPath `
-        -WorkspaceParent (Join-Path $PSScriptRoot 'workspace-acceptance')
-
-    & (Join-Path $PSScriptRoot 'Invoke-BrokerInteractiveAcceptanceTest.ps1') `
-        -Account $TargetUser -LauncherPath $launcherPath `
-        -ProbePath (Join-Path $PSScriptRoot 'LauncherInteractiveTargetProbe.exe') `
-        -ReportRoot (Split-Path -Parent $ResultPath) -AppContainer `
-        -AppContainerWorkspace (Join-Path $PSScriptRoot 'workspace-acceptance\work')
-
     $result = @(
         'PASS'
         "Interactive acceptance passed from .\$ExpectedCaller for .\$TargetUser in Windows Sandbox."
